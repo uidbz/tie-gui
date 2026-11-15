@@ -809,6 +809,23 @@ func (ts *TagSelection) SetSelected(tags []string) {
 	ts.selectionChanged()
 }
 
+// SetSelectedFiltered replaces the selected-tag list with an include/exclude
+// pair, WITHOUT firing OnSelectedChanged. It is the external-state setter for
+// callers that already own the filtering (e.g. tie-audio's tag explorer):
+// SetSelected can only express includes, while the explorer's filter has both
+// senses. It also refreshes the list immediately.
+func (ts *TagSelection) SetSelectedFiltered(include, exclude []string) {
+	ts.selected = ts.selected[:0]
+	for _, tag := range include {
+		ts.selected = append(ts.selected, &TagItemData{text: tag, include: true})
+	}
+	for _, tag := range exclude {
+		ts.selected = append(ts.selected, &TagItemData{text: tag, include: false})
+	}
+	ts.selectedList.Refresh()
+	ts.selectionChanged()
+}
+
 // RemoveSelected drops tag from the selected list — included or excluded —
 // and fires OnSelectedChanged, exactly as if the user had tapped it in the
 // selected list. Use it for out-of-widget controls over the same selection

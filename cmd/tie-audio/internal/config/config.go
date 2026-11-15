@@ -51,14 +51,22 @@ type AppConfig struct {
 	QueueColumns []string
 	// BrowseView selects how the browse wall renders its albums: BrowseCovers
 	// (the cover grid), BrowseTable (a sortable table listing the same
-	// albums), or BrowseNowPlaying (a large view of the current track's
-	// cover). Empty means BrowseCovers. Switched from the desktop view tabs,
-	// the gallery ☰ menu, and the table view's own button row.
+	// albums), BrowseTags (the tag explorer), or BrowseNowPlaying (a large
+	// view of the current track's cover). Empty means BrowseCovers. Switched
+	// from the desktop view tabs, the gallery ☰ menu, and the table view's own
+	// button row.
 	BrowseView string
 	// WallColumns is the ordered set of visible column keys for the browse
 	// wall's table view (e.g. "cover", "title", "artist", "year", "kind").
 	// Empty means the built-in default set and order.
 	WallColumns []string
+	// TagExplorerView selects the tag explorer's tag browser: TagExplorerCloud
+	// (the size-scaled tag cloud) or TagExplorerList (the virtualized list).
+	// Empty means the cloud on desktop and the list on compact.
+	TagExplorerView string
+	// TagExplorerSort orders the tag explorer's tags: TagSortPopular,
+	// TagSortAZ, TagSortRecent or TagSortLeast. Empty means TagSortPopular.
+	TagExplorerSort string
 	// Layout pins the UI layout instead of deriving it from the window width:
 	// LayoutCompact for the phone layout (drawer sidebar, grouped playlist,
 	// mini bar + Now Playing page), LayoutRegular for the split layout.
@@ -166,8 +174,32 @@ const (
 const (
 	BrowseCovers     = "covers"     // cover grid (the default)
 	BrowseTable      = "table"      // sortable table of the same albums
+	BrowseTags       = "tags"       // tag explorer (desktop view, like Now Playing)
 	BrowseNowPlaying = "nowplaying" // large cover of the current track
 )
+
+// TagExplorerView values for AppConfig.TagExplorerView.
+const (
+	TagExplorerCloud = "cloud" // tags as a count-scaled cloud
+	TagExplorerList  = "list"  // virtualized tag list
+)
+
+// TagExplorerSort values for AppConfig.TagExplorerSort.
+const (
+	TagSortPopular = "popular" // album count, descending
+	TagSortAZ      = "az"      // case-insensitive name
+	TagSortRecent  = "recent"  // newest album carrying the tag
+	TagSortLeast   = "least"   // album count, ascending (rediscover)
+)
+
+// ValidBrowseView reports whether view is one of the BrowseView values.
+func ValidBrowseView(view string) bool {
+	switch view {
+	case BrowseCovers, BrowseTable, BrowseTags, BrowseNowPlaying:
+		return true
+	}
+	return false
+}
 
 // Default returns the built-in defaults used before any config file exists.
 func Default() AppConfig {

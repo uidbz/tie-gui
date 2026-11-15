@@ -1,7 +1,6 @@
 package ui
 
 import (
-
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
@@ -131,19 +130,21 @@ func (a *App) buildSettingsTab() *container.TabItem {
 			TieConfig:    tieCfg.Text,
 			FileHost:     fileHost.Text,
 			// Preserve the collection selection, column customization, wall view
-			// choice and layout override: the collection is picked via the
-			// connection editor below, columns from the album/queue/wall views, the
-			// wall view from its own toggle, and the layout from its own select
-			// (which applies immediately); rebuilding from scratch would drop all
-			// of them.
-			TieCollection: a.session.Cfg.TieCollection,
-			AlbumColumns:  a.session.Cfg.AlbumColumns,
-			QueueColumns:  a.session.Cfg.QueueColumns,
-			BrowseView:    a.session.Cfg.BrowseView,
-			WallColumns:   a.session.Cfg.WallColumns,
-			Layout:        a.session.Cfg.Layout,
-			StartupPage:   startupPageFor(startup.Selected),
-			StartupTag:    startupTag.Text,
+			// choice, tag explorer preferences and layout override: the collection
+			// is picked via the connection editor below, columns from the
+			// album/queue/wall views, the wall view and tag explorer from their own
+			// controls, and the layout from its own select (which applies
+			// immediately); rebuilding from scratch would drop all of them.
+			TieCollection:   a.session.Cfg.TieCollection,
+			AlbumColumns:    a.session.Cfg.AlbumColumns,
+			QueueColumns:    a.session.Cfg.QueueColumns,
+			BrowseView:      a.session.Cfg.BrowseView,
+			WallColumns:     a.session.Cfg.WallColumns,
+			TagExplorerView: a.session.Cfg.TagExplorerView,
+			TagExplorerSort: a.session.Cfg.TagExplorerSort,
+			Layout:          a.session.Cfg.Layout,
+			StartupPage:     startupPageFor(startup.Selected),
+			StartupTag:      startupTag.Text,
 		}
 	}
 

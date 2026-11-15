@@ -79,6 +79,16 @@ type browsePage struct {
 	wallTable *wallTable
 	// home is the Home page, built on first use.
 	home *homeView
+	// tagExplorer is the tag-first browse view (tagexplorer.go), built lazily.
+	// explorerOpen tracks whether its content is the active browse view (the
+	// compact layout shows it transiently, outside BrowseView).
+	tagExplorer  *tagExplorer
+	explorerOpen bool
+	// explorerReturn remembers that the open album was entered from the
+	// transient compact tag explorer, so Back/hardware back returns there
+	// instead of the album wall.
+	explorerReturn    bool
+	onExplorerToggled func(bool)
 
 	// Free-text search state. searchEntry/searchStatus live in the desktop
 	// decorator; the compact layout reaches the same flow through the ☰ menu's
@@ -211,7 +221,8 @@ type browsePage struct {
 // newBrowsePage builds the cover wall and its sidebar for the given session.
 // The gallery owns the window content; sub-views (album, settings) swap it via
 // window.SetContent and restore the wall with showWall (which renders the
-// cover grid or the album table per the configured BrowseView).
+// cover grid, the album table or the tag explorer per the configured
+// BrowseView).
 func newBrowsePage(app fyne.App, win fyne.Window, session *data.Session, covers *coverStore, compact bool) *browsePage {
 	b := &browsePage{app: app, win: win, covers: covers, compact: compact}
 	b.session.Store(session)
@@ -257,26 +268,47 @@ func newBrowsePage(app fyne.App, win fyne.Window, session *data.Session, covers 
 		if b.fsTree.showHidden {
 			label = "Hide hidden directories"
 		}
+		reloadLabel := "Reload albums"
+		reload := b.reloadWall
+		if b.tagExplorerOpen() {
+			reloadLabel = "Reload tag index"
+			reload = func() {
+				if b.tagExplorer != nil {
+					b.tagExplorer.reload()
+				}
+			}
+		}
 		items := []*fyne.MenuItem{
 			fyne.NewMenuItem("Home", b.showHome),
 			fyne.NewMenuItem("Search…", b.promptSearch),
 			fyne.NewMenuItem(label, func() { b.fsTree.SetShowHidden(!b.fsTree.showHidden) }),
-			fyne.NewMenuItem("Reload albums", b.reloadWall),
+			fyne.NewMenuItem(reloadLabel, reload),
 			// The full listing from anywhere (a tag wall, a Files directory):
 			// clears the tag selection, which feeds the latest albums.
 			fyne.NewMenuItem("Latest albums", b.showLatest),
 		}
-		// Swap the cover grid for the table or the large now-playing cover.
-		// The desktop view tabs expose the same switch; the menu keeps it
-		// reachable from the compact layout and the Home page.
+		// Swap the cover grid for the table, the tag explorer, or the large
+		// now-playing cover. The desktop view tabs expose the same switch; the
+		// menu keeps it reachable from the compact layout and the Home page.
 		if !b.tableMode() {
 			items = append(items, fyne.NewMenuItem("Table view", func() { b.setBrowseView(config.BrowseTable) }))
+		}
+		if !b.tagExplorerOpen() && !b.tagMode() {
+			items = append(items, fyne.NewMenuItem("Tag explorer", b.openTagExplorer))
 		}
 		if !b.nowPlayingMode() && !b.compact {
 			items = append(items, fyne.NewMenuItem("Now playing view", func() { b.setBrowseView(config.BrowseNowPlaying) }))
 		}
-		if b.tableMode() || b.nowPlayingMode() {
-			items = append(items, fyne.NewMenuItem("Cover view", func() { b.setBrowseView(config.BrowseCovers) }))
+		if b.tableMode() || b.nowPlayingMode() || b.tagMode() || b.tagExplorerOpen() {
+			items = append(items, fyne.NewMenuItem("Cover view", func() {
+				if b.tagExplorerOpen() {
+					b.leaveTagExplorer()
+					if b.compact {
+						return
+					}
+				}
+				b.setBrowseView(config.BrowseCovers)
+			}))
 		}
 		return items
 	}
@@ -302,6 +334,7 @@ func (b *browsePage) setSession(s *data.Session) { b.session.Store(s) }
 // onSessionSwapped refreshes everything that was cached per connection or
 // collection after adoptSession installs a new session.
 func (b *browsePage) onSessionSwapped() {
+	wasExplorer := b.explorerOpen
 	// Invalidate every in-flight reply from the old session: wall feeds and
 	// search readers, album opens and co-tag refreshes.
 	b.nextWallGen()
@@ -312,17 +345,26 @@ func (b *browsePage) onSessionSwapped() {
 	if b.home != nil {
 		b.home.reset()
 	}
+	if b.tagExplorer != nil {
+		b.tagExplorer.reset()
+	}
 	b.clearAlbums()
 	// A switch lands on the same default view as a launch.
 	b.applyStartupPage()
+	if wasExplorer && b.tagMode() && b.feed != feedHome {
+		b.showTagExplorer()
+	}
 }
 
 // Content is the browse page's root object, used as the window's initial
-// content: the Home page when it is the startup page, else the gallery's
-// root in cover mode, the album table in table mode.
+// content: the Home page when it is the startup page, else the tag explorer,
+// the gallery's root in cover mode, or the album table in table mode.
 func (b *browsePage) Content() fyne.CanvasObject {
 	if b.feed == feedHome && b.home != nil {
 		return b.homeRoot()
+	}
+	if b.tagMode() {
+		return b.tagExplorerContent()
 	}
 	if b.nowPlayingMode() {
 		return b.nowPlayingObject()
@@ -518,6 +560,7 @@ func (b *browsePage) buildSidebar() fyne.CanvasObject {
 	b.sidebarSearchBox = container.NewVBox(
 		widget.NewLabelWithStyle("Search library", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		container.NewBorder(nil, nil, nil, searchBtn, b.sidebarSearch),
+		widget.NewButtonWithIcon("Explore all tags", theme.SearchIcon(), b.openTagExplorer),
 	)
 	if !b.compact {
 		b.sidebarSearchBox.Hide()
@@ -838,6 +881,16 @@ func (b *browsePage) startSearch(query string) {
 		b.clearSearch()
 		return
 	}
+	// Search results are an album wall, not the tag explorer. Leaving the
+	// persisted tag view here keeps the desktop tabs in step with what the
+	// window is about to show (the compact explorer is transient and showWall
+	// closes it through clearAlbumState).
+	if b.tagMode() {
+		b.sess().Cfg.BrowseView = config.BrowseCovers
+		if err := config.Save(b.sess().Cfg); err != nil {
+			fmt.Println("search: could not save the cover view:", err)
+		}
+	}
 	if b.feed != feedSearch {
 		b.searchPrevFeed = b.feed
 	}
@@ -1053,6 +1106,12 @@ func (b *browsePage) reloadWall() {
 	// was last opened.
 	b.sess().ClearCueCache()
 	b.sess().InvalidateLibrary()
+	if b.tagExplorerOpen() || (b.tagMode() && b.feed != feedHome) {
+		if b.tagExplorer != nil {
+			b.tagExplorer.reload()
+		}
+		return
+	}
 	if b.albumOpen {
 		if strings.HasPrefix(b.album.UID, "search:") {
 			b.startSearch(b.searchQuery)
@@ -1212,6 +1271,9 @@ func (b *browsePage) setStarred(tag string, starred bool) {
 	}
 	b.ts.ToggleStar(tag, starred)
 	b.applyFavoritesView()
+	if b.tagExplorer != nil {
+		b.tagExplorer.noteStar(tag, starred)
+	}
 }
 
 // refineTags narrows the sidebar to tags co-occurring with the current

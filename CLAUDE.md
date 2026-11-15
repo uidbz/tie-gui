@@ -1067,6 +1067,53 @@ settings saves like the column sets).
 
 ---
 
+## tie-audio tag explorer (`cmd/tie-audio/internal/ui/tagexplorer.go`, `tagcloud.go`; `data/tagindex.go`)
+
+The **Tags** desktop view is a tag-first workspace: a count-scaled tag cloud
+(or a virtualized list) on the left and a live result pane on the right. The
+cloud size uses a sqrt curve over album counts; favourites carry a ★, included
+tags a green wash and excluded tags a red wash. The list is the large-library
+and touch-friendly rendering (compact defaults to it), with album count,
+last-added age and a star toggle per row.
+
+- **One index, instant filtering.** `Session.LoadTagIndex` fetches the album
+  listing plus the tag registry/favorites once, then `BuildTagIndex` builds
+  `TagStat`s (album counts, newest-album time, per-album tag sets). The explorer
+  never queries once per tag: clicking a tag toggles it into the include
+  filter and `MatchingAlbums`/`CountMatching` filter locally. A TTL
+  (`tagIndexMaxAge`) refreshes on a later visit; the refresh button reloads
+  immediately; a collection switch calls `tagExplorer.reset`.
+- **The workspace.** The filter stack is the whole search: include chips and
+  `−` exclude chips are removable; `Show albums` mirrors the pair into the
+  sidebar via `TagSelection.SetSelectedFiltered` and hands them to the wall's
+  existing `refreshAlbums` (or `refreshLatest` for exclude-only). Related tags
+  are ranked by how many albums remain after adding them (`Refinements`), and
+  each row has an exclude action. The detail pane shows the matching albums'
+  cover strip, counts/tracks/duration/year range, and opens albums in place.
+  `Shuffle` plays a random matching album; `Surprise me` jumps to a random
+  tag. The whole explorer is a workspace: the sidebar selection seeds it once;
+  after that `Show albums`/`Cover view` are the explicit ways back.
+- **Integration.** `BrowseTags` is persisted in `AppConfig.BrowseView` and
+  desktop-only (like Now Playing). The compact layout opens the same page
+  transiently from Home's Tags button, the tag drawer's "Explore all tags" and
+  the ☰ menu; Back unwinds detail → filter → wall. `tagExplorerOpen` extends
+  the App's Back handler and edge swipe, and the nav bar highlights Tags while
+  the page is open. The tag search hides the wall's album search bar (the two
+  scopes would otherwise stack). Sort and cloud/list preferences persist in
+  `AppConfig.TagExplorerSort`/`TagExplorerView`.
+- **Scope note.** Counts are album-level tags (the standard tie album import
+  tags the album directory and its tracks); a tag applied only to individual
+  tracks still works through the wall's normal tag query but is not counted as
+  an album tag here.
+- Tests: `tagindex_test.go` (counts/dedupe, include/exclude intersection,
+  refinement remaining counts, summary), `tagexplorer_test.go` (facets, search,
+  compact back, apply-to-wall, star hook, cloud sizing) and
+  `tagexplorer_smoke_test.go` (live test-env feed through index, album round
+  trip, and Show albums). `site_capture_test.go` renders the cloud, a filtered
+  result, list mode and both compact pages.
+
+---
+
 ## tie-audio compact layout (`cmd/tie-audio/internal/ui/app.go`, `layout.go`)
 
 The shell renders one of two layouts. On desktop the choice follows the
@@ -1086,15 +1133,18 @@ still wins on either kind of device:
 | Bottom nav | — | persistent `navBar` (Home / Albums / Tags / Playlist / Settings / ☰) on **every** view |
 
 - **Desktop view tabs** (`ui/viewtabs.go`, `ui/viewmode.go`,
-  `ui/nowplayingdesktop.go`): the browse wall has Covers / Table / Now
-  Playing buttons above the content. The choice persists in
-  `AppConfig.BrowseView` (`covers`/`table`/`nowplaying`); the gallery ☰ menu
-  carries the same switches (Covers/Table on compact, where Now Playing is the
-  mini bar's full-screen page; all three on Home). Now Playing is a
-  large current-track cover plus title/subtitle, registered as a player view;
-  controls stay on the regular transport bar. `shellWindow.decorate` wraps the
-  main pane (not the queue pane) so gallery-initiated `SetContent` calls keep
-  the tabs; queue/settings/compact Now Playing clear it.
+  `ui/nowplayingdesktop.go`, `ui/tagexplorer.go`): the browse wall has
+  Covers / Table / Tags / Now Playing buttons above the content. The choice
+  persists in `AppConfig.BrowseView`
+  (`covers`/`table`/`tags`/`nowplaying`); the gallery ☰ menu carries the same
+  switches (Covers/Table/Tags on compact, where Now Playing is the mini bar's
+  full-screen page), and the Home header offers All albums and Tags. Now
+  Playing is a large current-track cover plus title/subtitle, registered as a
+  player view; controls stay on the regular transport bar. `shellWindow.decorate` wraps the main pane (not the
+  queue pane) so gallery-initiated `SetContent` calls keep the tabs;
+  queue/settings/compact Now Playing clear it. Tags is a desktop view like Now
+  Playing; compact reaches the same page transiently from Home, the tag
+  drawer's "Explore all tags" button and the ☰ menu.
 - **Now Playing landscape** (`nowplaying.go`): a custom layout stacks cover
   above controls in portrait; in landscape it shows the cover + controls on the
   left and the album-grouped playlist on the right, with the transport controls

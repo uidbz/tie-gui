@@ -43,6 +43,37 @@ func TestSetSelected(t *testing.T) {
 	}
 }
 
+// SetSelectedFiltered carries both senses of an externally owned filter (the
+// tag explorer's include/exclude stack) without firing the change callback.
+func TestSetSelectedFiltered(t *testing.T) {
+	test.NewApp()
+	w := test.NewWindow(nil)
+	ts := NewTagSelection(w)
+
+	fired := 0
+	ts.OnSelectedChanged = func() { fired++ }
+
+	ts.SetSelectedFiltered([]string{"rock", "live"}, []string{"bootleg"})
+	if fired != 0 {
+		t.Fatalf("SetSelectedFiltered fired OnSelectedChanged %d times, want 0", fired)
+	}
+	included, excluded := ts.SelectedTags()
+	if len(included) != 2 || included[0] != "rock" || included[1] != "live" {
+		t.Errorf("included = %v, want [rock live]", included)
+	}
+	if len(excluded) != 1 || excluded[0] != "bootleg" {
+		t.Errorf("excluded = %v, want [bootleg]", excluded)
+	}
+
+	ts.SetSelectedFiltered(nil, nil)
+	if got := len(ts.selected); got != 0 {
+		t.Errorf("after clear: %d selected, want 0", got)
+	}
+	if fired != 0 {
+		t.Errorf("callback fired %d times across replacements", fired)
+	}
+}
+
 // RemoveSelected is the out-of-widget path used by the gallery's filter chips
 // (the only view of the selection when the sidebar is a drawer). It must fire
 // OnSelectedChanged — the removal *is* a user edit — and it must preserve the

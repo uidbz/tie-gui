@@ -22,6 +22,7 @@ import (
 
 	"github.com/uidbz/tie-gui/gallery"
 
+	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/config"
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/data"
 )
 
@@ -57,9 +58,20 @@ func newHomeView(b *browsePage) *homeView {
 	title := widget.NewLabelWithStyle("Home", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	reload := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), h.reload)
 	reload.Importance = widget.LowImportance
-	albums := widget.NewButtonWithIcon("All albums", theme.GridIcon(), b.showLatest)
+	albums := widget.NewButtonWithIcon("All albums", theme.GridIcon(), func() {
+		if b.tagMode() {
+			// The persisted wall view is the tag explorer; an explicit "All
+			// albums" leaves it for the cover grid rather than re-opening the
+			// tags page from the Home header.
+			b.setBrowseView(config.BrowseCovers)
+			return
+		}
+		b.showLatest()
+	})
 	albums.Importance = widget.LowImportance
-	header := container.NewBorder(nil, nil, title, container.NewHBox(albums, reload))
+	tags := widget.NewButtonWithIcon("Tags", theme.SearchIcon(), b.openTagExplorer)
+	tags.Importance = widget.LowImportance
+	header := container.NewBorder(nil, nil, title, container.NewHBox(albums, tags, reload))
 	h.object = container.NewBorder(header, nil, nil, nil, h.scroll)
 	return h
 }
@@ -348,6 +360,8 @@ func (b *browsePage) showHome() {
 
 // showHomeView pushes the Home page to the window, rebuilding it when stale.
 func (b *browsePage) showHomeView() {
+	b.setExplorerOpen(false)
+	b.explorerReturn = false
 	b.lockQueueEditing(false)
 	if b.home == nil {
 		b.home = newHomeView(b)

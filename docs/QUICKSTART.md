@@ -162,6 +162,14 @@ tie-audio
 
 **Expected:** Player window; browse the collection's audio by tag and play.
 
+**Tag explorer:** the Tags view in the desktop Covers / Table / Tags / Now
+Playing row is a tag-first workspace: a count-scaled cloud or a sortable list,
+a live include/exclude filter whose related tags show how many albums remain,
+cover previews, favorites, a shuffle action, and a "Show albums" button that
+hands the filter to the normal cover wall. Back unwinds the compact detail
+page, then the filter. On a phone, open it from Home's Tags button, the tag
+drawer's "Explore all tags" button, or the ☰ menu.
+
 **Audio archives:** albums imported as a single archive (`audio-archive`,
 e.g. a zip of a ripped album) show up on the cover wall and in the Files tab
 like any album. Opening one extracts its tracks and — the first time only —

@@ -16,6 +16,8 @@ func TestSaveUsesFilesDir(t *testing.T) {
 
 	cfg := Default()
 	cfg.TieCollection = "audio"
+	cfg.TagExplorerView = TagExplorerList
+	cfg.TagExplorerSort = TagSortAZ
 	if err := Save(cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -30,6 +32,10 @@ func TestSaveUsesFilesDir(t *testing.T) {
 	}
 	if loaded.TieCollection != "audio" {
 		t.Fatalf("loaded TieCollection = %q, want audio", loaded.TieCollection)
+	}
+	if loaded.TagExplorerView != TagExplorerList || loaded.TagExplorerSort != TagSortAZ {
+		t.Fatalf("tag explorer prefs = %q/%q, want list/az",
+			loaded.TagExplorerView, loaded.TagExplorerSort)
 	}
 }
 

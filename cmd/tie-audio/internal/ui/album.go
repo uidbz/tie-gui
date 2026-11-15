@@ -70,16 +70,25 @@ func (b *browsePage) openAlbumRelease(rel data.Album) {
 }
 
 // showBrowse restores the browse wall as the window content, in its
-// configured rendering (cover grid or album table).
+// configured rendering (cover grid, album table or tag explorer).
 //
 // Coming back from another view (the playlist, settings, an album) re-shows
 // the grid as it was — same page, same scroll position — instead of
 // reloading every tile; only a wall whose contents were swapped behind its
 // back (wallStale) is re-rendered.
 func (b *browsePage) showBrowse() {
+	if b.compact && b.explorerReturn {
+		b.explorerReturn = false
+		b.showTagExplorer()
+		return
+	}
 	b.clearAlbumState()
 	if b.feed == feedHome {
 		b.showHomeView()
+		return
+	}
+	if b.tagMode() {
+		b.showTagExplorer()
 		return
 	}
 	b.setViewTabsEnabled(true)
@@ -95,6 +104,8 @@ func (b *browsePage) showBrowse() {
 // and releases the playlist reorder lock. Called whenever a wall feed or
 // another full-screen view replaces the album page.
 func (b *browsePage) clearAlbumState() {
+	b.setExplorerOpen(false)
+	b.explorerReturn = false
 	b.albumOpen = false
 	b.albumTable = nil
 	b.albumPlaying = nil
@@ -111,6 +122,9 @@ func (b *browsePage) showAlbumView(view data.AlbumView, err error) {
 	a := view.Album
 	b.album = a
 	b.albumOpen = true
+	// Set the album first: the explorer callback re-syncs the Back handler,
+	// which must see albumOpen and keep the handler installed.
+	b.setExplorerOpen(false)
 	b.albumTracks = view.Tracks
 	b.albumReleases = view.Releases
 	b.albumGroupUID = view.GroupUID
@@ -139,6 +153,7 @@ func (b *browsePage) showAlbumView(view data.AlbumView, err error) {
 func (b *browsePage) showTrackListView(title string, tracks []data.Track, err error) {
 	b.album = data.Album{UID: "search:" + title, Kind: data.AlbumDir, Title: title}
 	b.albumOpen = true
+	b.setExplorerOpen(false)
 	b.albumTracks = tracks
 	b.albumReleases = nil
 	b.albumGroupUID = ""

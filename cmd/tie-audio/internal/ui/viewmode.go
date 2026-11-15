@@ -15,6 +15,13 @@ func (b *browsePage) nowPlayingMode() bool {
 	return !b.compact && b.sess().Cfg.BrowseView == config.BrowseNowPlaying
 }
 
+// tagMode reports whether the desktop browse wall is showing the tag explorer.
+// Like Now Playing, it is a desktop view: the compact layout reaches the same
+// page transiently from the menu/Home/drawer, not through BrowseView.
+func (b *browsePage) tagMode() bool {
+	return !b.compact && b.sess().Cfg.BrowseView == config.BrowseTags
+}
+
 // ensureViewTabs builds the desktop view selector on first use.
 func (b *browsePage) ensureViewTabs() *browseViewTabs {
 	if b.viewTabs == nil {
@@ -23,7 +30,8 @@ func (b *browsePage) ensureViewTabs() *browseViewTabs {
 	return b.viewTabs
 }
 
-// decorateContent wraps a browse view with the Covers/Table/Now Playing tabs.
+// decorateContent wraps a browse view with the Covers/Table/Tags/Now Playing
+// tabs.
 // The shell applies this to the main pane (not the queue pane), including
 // content the gallery pushes to the window itself.
 func (b *browsePage) decorateContent(o fyne.CanvasObject) fyne.CanvasObject {
@@ -32,7 +40,14 @@ func (b *browsePage) decorateContent(o fyne.CanvasObject) fyne.CanvasObject {
 	}
 	tabs := b.ensureViewTabs()
 	tabs.setActive(b.sess().Cfg.BrowseView)
-	head := container.NewVBox(tabs.object, b.ensureSearchBar())
+	var head fyne.CanvasObject
+	if b.tagMode() {
+		// The explorer has its own tag search; the wall's album search bar
+		// would be a second, differently-scoped search directly above it.
+		head = tabs.object
+	} else {
+		head = container.NewVBox(tabs.object, b.ensureSearchBar())
+	}
 	return container.NewBorder(head, nil, nil, nil, o)
 }
 
@@ -57,13 +72,17 @@ func (b *browsePage) syncViewTabs() { b.setViewTabsEnabled(true) }
 // setBrowseView switches the wall rendering and persists the choice. It is
 // bound to the desktop view tabs and the gallery ☰ menu.
 func (b *browsePage) setBrowseView(view string) {
-	if view != config.BrowseCovers && view != config.BrowseTable && view != config.BrowseNowPlaying {
+	if !config.ValidBrowseView(view) {
 		return
 	}
 	if b.sess().Cfg.BrowseView == view {
-		if b.feed != feedHome {
-			b.showWall()
+		if b.feed == feedHome {
+			// The Home page never shows view tabs; an explicit choice of the
+			// already-persisted view still has to leave Home for the wall.
+			b.showLatest()
+			return
 		}
+		b.showWall()
 		return
 	}
 	b.sess().Cfg.BrowseView = view

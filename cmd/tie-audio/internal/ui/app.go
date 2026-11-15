@@ -462,6 +462,10 @@ func NewApp(win fyne.Window, session *data.Session) *App {
 	a.initHotkeys()
 	a.syncBackHandler()
 	a.browse.onFeedChanged = a.syncNav
+	a.browse.onExplorerToggled = func(bool) {
+		a.syncNav()
+		a.syncBackHandler()
+	}
 	if enableHistory {
 		a.startHistory()
 	}
@@ -647,6 +651,7 @@ func (a *App) setCompact(compact bool) {
 // From the Home page it opens the album wall (every album, newest first).
 func (a *App) navAlbums() {
 	a.browse.closeSidebar()
+	a.browse.explorerReturn = false
 	if a.browse.feed == feedHome {
 		if a.compact {
 			a.queue.hide()
@@ -706,6 +711,9 @@ func (a *App) currentTab() navTab {
 	case viewNowPlaying:
 		return tabNone
 	}
+	if a.browse != nil && a.browse.tagExplorerOpen() {
+		return tabTags
+	}
 	if a.browse != nil && a.browse.sidebarOpen() {
 		return tabTags
 	}
@@ -738,6 +746,15 @@ func (a *App) edgeOverlay() fyne.CanvasObject {
 		switch {
 		case a.browse.albumOpen:
 			left = newEdgeSwipe(a.showBrowseView)
+		case a.browse.tagExplorerOpen():
+			left = newEdgeSwipe(a.showBrowseView)
+			right = newEdgeSwipeLeft(func() {
+				if a.browse.sidebarOpen() {
+					a.browse.closeSidebar()
+					return
+				}
+				a.showQueueView()
+			})
 		case a.browse.feed == feedHome || a.browse.tableMode():
 			// The Home page and the table view have no gallery swipe overlay; the right edge leads
 			// on to the playlist (closing the drawer first if it is open).
@@ -832,6 +849,10 @@ func (a *App) setView(v appView) {
 	if v != a.view {
 		a.prevView = a.view
 	}
+	if a.compact && v != viewBrowse && a.browse != nil {
+		a.browse.closeTagExplorerState()
+		a.browse.explorerReturn = false
+	}
 	if v != viewBrowse && a.browse != nil {
 		// The album page is no longer the visible content, so playlist
 		// reordering may resume (compact playlist/settings/Now Playing).
@@ -905,7 +926,7 @@ func (a *App) syncBackHandler() {
 	if c == nil {
 		return
 	}
-	if a.view != viewBrowse || a.browse.sidebarOpen() || len(a.hotkeys) > 0 {
+	if a.view != viewBrowse || a.browse.sidebarOpen() || a.browse.tagExplorerOpen() || a.browse.albumOpen || len(a.hotkeys) > 0 {
 		c.SetOnTypedKey(a.keyPress)
 		return
 	}
@@ -924,6 +945,14 @@ func (a *App) keyPress(ev *fyne.KeyEvent) {
 	case fyne.KeyEscape, backKeyName:
 		if a.browse.sidebarOpen() {
 			a.browse.closeSidebar()
+			return
+		}
+		if a.view == viewBrowse && a.browse.albumOpen {
+			a.showBrowseView()
+			return
+		}
+		if a.browse.tagExplorerOpen() {
+			a.browse.leaveTagExplorer()
 			return
 		}
 		switch a.view {

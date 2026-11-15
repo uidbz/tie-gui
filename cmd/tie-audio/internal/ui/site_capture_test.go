@@ -92,6 +92,21 @@ func TestSiteCapture(t *testing.T) {
 	sleepUI(4 * time.Second)
 	captureSite(t, win, filepath.Join(out, "wall-"+captureTheme()+".png"))
 
+	// The tag explorer: its cloud and a composed filter with live results.
+	a.browse.setBrowseView(config.BrowseTags)
+	waitForCond(t, "tag explorer index", func() bool {
+		return a.browse.tagExplorer != nil && a.browse.tagExplorer.idx != nil
+	})
+	sleepUI(2 * time.Second)
+	captureSite(t, win, filepath.Join(out, "tags-"+captureTheme()+".png"))
+	a.browse.tagExplorer.toggleTag("demo")
+	sleepUI(1 * time.Second)
+	captureSite(t, win, filepath.Join(out, "tags-filter-"+captureTheme()+".png"))
+	a.browse.tagExplorer.setMode(config.TagExplorerList)
+	sleepUI(500 * time.Millisecond)
+	captureSite(t, win, filepath.Join(out, "tags-list-"+captureTheme()+".png"))
+	a.browse.setBrowseView(config.BrowseCovers)
+
 	// Open the first album on the wall, then show the track list.
 	a.browse.openAlbum(a.browse.albums[0])
 	waitForCond(t, "album open", func() bool { return a.browse.albumOpen })
@@ -121,6 +136,17 @@ func TestSiteCapture(t *testing.T) {
 	})
 	sleepUI(4 * time.Second)
 	captureSite(t, cwin, filepath.Join(out, "compact-"+captureTheme()+".png"))
+
+	// The compact tag explorer: master list, then the results page.
+	ca.browse.openTagExplorer()
+	waitForCond(t, "compact tag explorer index", func() bool {
+		return ca.browse.tagExplorer != nil && ca.browse.tagExplorer.idx != nil
+	})
+	sleepUI(1 * time.Second)
+	captureSite(t, cwin, filepath.Join(out, "compact-tags-"+captureTheme()+".png"))
+	ca.browse.tagExplorer.toggleTag("demo")
+	sleepUI(1 * time.Second)
+	captureSite(t, cwin, filepath.Join(out, "compact-tags-filter-"+captureTheme()+".png"))
 }
 
 func captureTheme() string {

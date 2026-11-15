@@ -125,6 +125,31 @@ func TestNowPlayingModeDesktopOnly(t *testing.T) {
 	}
 }
 
+func TestTagModeDesktopOnly(t *testing.T) {
+	page := &browsePage{}
+	page.session.Store(&data.Session{Cfg: config.AppConfig{BrowseView: config.BrowseTags}})
+	if !page.tagMode() {
+		t.Error("desktop page did not report tag mode")
+	}
+	page.compact = true
+	if page.tagMode() {
+		t.Error("compact page must use the transient tag explorer, not BrowseView")
+	}
+}
+
+func TestBrowseViewTabsTagsActive(t *testing.T) {
+	test.NewApp()
+	tabs := newBrowseViewTabs(func(string) {})
+	tabs.setActive(config.BrowseTags)
+
+	if got := tabs.buttons[config.BrowseTags].Importance; got != widget.HighImportance {
+		t.Errorf("Tags tab importance = %v, want high", got)
+	}
+	if got := tabs.buttons[config.BrowseCovers].Importance; got != widget.LowImportance {
+		t.Errorf("Covers tab importance = %v, want low", got)
+	}
+}
+
 func TestBrowseViewTabsActive(t *testing.T) {
 	test.NewApp()
 	tabs := newBrowseViewTabs(func(string) {})
