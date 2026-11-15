@@ -37,6 +37,7 @@ import (
 	"github.com/uidbz/fynerisor/gui/guithread"
 	guiscene "github.com/uidbz/fynerisor/gui/scene"
 	"github.com/uidbz/fynerisor/scene"
+	scenehandlers "github.com/uidbz/fynerisor/scene/handlers"
 	"github.com/uidbz/fynerisor/scene/render"
 	renderbuiltin "github.com/uidbz/fynerisor/scene/render/builtin"
 	tieassets "github.com/uidbz/fynerisor/scene/render/tie"
@@ -361,7 +362,9 @@ func (e *tieEditor) Open(p *browser.Page, br *browser.Browser) fyne.CanvasObject
 			e.app.editor = nil
 			br.CloseEditor(reload)
 		},
-		OnSaved: func(doc *scene.Document) { e.app.saveThumbnail(p.URL, doc) },
+		OnSaved:     func(doc *scene.Document) { e.app.saveThumbnail(p.URL, doc) },
+		EditHandler: func(script, handler string) { e.app.editScriptFor(handler) },
+		BeforeSave:  e.app.rewriteSidecar,
 	})
 	e.app.editor = ed
 	return ed.Object()
@@ -467,11 +470,12 @@ func (o tieOpener) Pause() {
 // editScript opens the scene's sidecar script in a plain editor. The script
 // runs after the data-only page is on screen, so a broken edit never blanks
 // the page; saving reloads the scene.
-func (t *TieBrowser) editScript() {
-	if t.browser.IsEditing() {
-		t.browser.SetStatus("Finish editing the page before changing its script")
-		return
-	}
+func (t *TieBrowser) editScript() { t.editScriptFor("") }
+
+// editScriptFor opens the sidecar editor. When handler is non-empty, a stub
+// is inserted if the function is not there yet; the designer's BeforeSave pass
+// adds the binding entry.
+func (t *TieBrowser) editScriptFor(handler string) {
 	p := t.browser.CurrentPage()
 	if p == nil || p.Kind != browser.KindScene || !p.Writable {
 		t.browser.SetStatus("This page has no editable script")
@@ -486,23 +490,66 @@ func (t *TieBrowser) editScript() {
 	if name == "" {
 		name = tiestore.DefaultScriptName
 	}
+	src := string(p.Script)
+	if handler != "" && !hasHandler(src, handler) {
+		src = "let " + handler + " = (evt) => {\n    // TODO: handle " + handler + "\n}\n\n" + src
+	}
 	entry := widget.NewMultiLineEntry()
-	entry.SetText(string(p.Script))
+	entry.SetText(src)
 	entry.SetPlaceHolder("// page.risor — runs after the data-only page is on screen.\n// page.Node(\"title\").SetText(\"Hello\")")
 	entry.SetMinRowsVisible(18)
 	version := p.Version
-	d := dialog.NewCustomConfirm("Edit page script", "Save", "Cancel", entry, func(save bool) {
+	reload := !t.browser.IsEditing()
+	title := "Edit page script"
+	if handler != "" {
+		title = "Edit " + handler
+	}
+	d := dialog.NewCustomConfirm(title, "Save", "Cancel", entry, func(save bool) {
 		if !save {
 			return
 		}
-		src := entry.Text
-		go t.saveScript(p.URL, doc, name, src, version)
+		go t.saveScript(p.URL, doc, name, entry.Text, version, reload)
 	}, t.window.FyneWindow)
 	d.Resize(fyne.NewSize(820, 620))
 	d.Show()
 }
 
-func (t *TieBrowser) saveScript(ref string, doc *scene.Document, name, src, version string) {
+func hasHandler(src, name string) bool {
+	return strings.Contains(src, "let "+name+" =") || strings.Contains(src, "let "+name+"=")
+}
+
+// rewriteSidecar runs the handler conversion before the designer saves. It
+// writes the sidecar through the tie store and returns whether the document
+// gained handler names.
+func (t *TieBrowser) rewriteSidecar(doc *scene.Document) (bool, error) {
+	p := t.browser.CurrentPage()
+	if p == nil || p.Kind != browser.KindScene || doc.Script == "" {
+		return false, nil
+	}
+	before, err := scene.Encode(doc)
+	if err != nil {
+		return false, err
+	}
+	res, err := scenehandlers.Apply(doc, string(p.Script))
+	if err != nil {
+		return false, err
+	}
+	if res.Source != string(p.Script) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := t.store.SaveScript(ctx, p.URL, path.Base(doc.Script), []byte(res.Source)); err != nil {
+			return false, err
+		}
+		p.Script = []byte(res.Source)
+	}
+	after, err := scene.Encode(doc)
+	if err != nil {
+		return false, err
+	}
+	return !bytes.Equal(before, after), nil
+}
+
+func (t *TieBrowser) saveScript(ref string, doc *scene.Document, name, src, version string, reload bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// Write the script first; then point the scene at it when it had none.
@@ -523,8 +570,13 @@ func (t *TieBrowser) saveScript(ref string, doc *scene.Document, name, src, vers
 		}
 	}
 	guithread.Do(func() {
+		if p := t.browser.CurrentPage(); p != nil {
+			p.Script = []byte(src)
+		}
 		t.browser.SetStatus("Script saved")
-		t.browser.Reload()
+		if reload {
+			t.browser.Reload()
+		}
 	})
 }
 

@@ -20,6 +20,14 @@ tie:/scenes/home/
 - **Menu → Edit Page Script…** edits the sidecar in place. Saving writes
   `page.risor` (and adds `"script": "page.risor"` to the scene when it had
   none), then reloads. The page stays usable if the script has errors.
+- The designer can add or edit a widget event handler. “+ handler” creates the
+  `on_<node>_<event>` call action; “Edit handler” opens the sidecar at that
+  handler (a stub is inserted if it is missing). On save, the sidecar is
+  normalized to standalone handlers and one `page.Bind({...})` section.
+- A sidecar can bind scene properties to state:
+  `page.BindValues(() => ({count}))` plus `"text": "${count}"` re-evaluates
+  after every handler. Handlers stay on Risor v2; expressions are the part
+  reserved for a possible v3 evaluator.
 - A scene renders data-only first. A sidecar script adds behaviour afterwards,
   so a broken script never leaves a blank page (the error is shown in the
   status bar).
