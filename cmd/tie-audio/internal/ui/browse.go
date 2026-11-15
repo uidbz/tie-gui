@@ -197,6 +197,15 @@ type browsePage struct {
 	playingHash  string
 	albumTable   *trackTable
 	albumPlaying *widget.Button
+	// Album page state: the selected release's natural-order tracks (the table
+	// gets a clone so sorting does not mutate this order), and the release
+	// picker's options.
+	albumTracks    []data.Track
+	albumReleases  []data.Album
+	albumGroupUID  string
+	releaseSelect  *widget.Select
+	releaseByLabel map[string]data.Album
+	releaseEcho    bool
 }
 
 // newBrowsePage builds the cover wall and its sidebar for the given session.
@@ -402,6 +411,20 @@ func (b *browsePage) closeSidebar() {
 // dismissing.
 func (b *browsePage) sidebarOpen() bool {
 	return b.compact && b.viewer.SidebarOpen()
+}
+
+// lockQueueEditing disables playlist reordering while an album page is the
+// active content (the desktop playlist pane sits right beside it).
+func (b *browsePage) lockQueueEditing(locked bool) {
+	if b.queue != nil {
+		b.queue.setEditingLocked(locked)
+	}
+}
+
+// unlockQueueEditing re-enables reordering when the shell replaces the album
+// page with another full-screen view (compact playlist, settings, Now Playing).
+func (b *browsePage) unlockQueueEditing() {
+	b.lockQueueEditing(false)
 }
 
 // updateFilterChips refreshes the summary of the current tag selection shown
@@ -909,12 +932,7 @@ func (b *browsePage) showSearchTracks(ctx context.Context, query string, gen int
 			if gen != b.wallGen || b.feed != feedSearch || b.searchQuery != query {
 				return // superseded
 			}
-			a := data.Album{
-				UID:   "search:" + query,
-				Kind:  data.AlbumDir,
-				Title: "Matching tracks",
-			}
-			b.showAlbumView(a, tracks, err)
+			b.showTrackListView("Matching tracks", tracks, err)
 			if b.searchStatus != nil {
 				text := fmt.Sprintf("%d tracks", len(tracks))
 				if total > len(tracks) {
@@ -1034,7 +1052,12 @@ func (b *browsePage) reloadWall() {
 	// Cue sheets and their images may have been re-imported since the album
 	// was last opened.
 	b.sess().ClearCueCache()
+	b.sess().InvalidateLibrary()
 	if b.albumOpen {
+		if strings.HasPrefix(b.album.UID, "search:") {
+			b.startSearch(b.searchQuery)
+			return
+		}
 		b.openAlbum(b.album)
 		return
 	}

@@ -52,6 +52,12 @@ type Session struct {
 	cueMu     sync.Mutex
 	cueData   map[string]*cueAlbumData
 	cueSheets map[string]*CueSheet
+
+	// libMu guards the fallback library listing used to group releases before
+	// the store has a release-group subject for them.
+	libMu     sync.Mutex
+	libAlbums []Album
+	libLoaded bool
 }
 
 // NewSession constructs the tie and pwplay clients and the playback backend

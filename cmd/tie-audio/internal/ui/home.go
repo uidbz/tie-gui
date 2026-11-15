@@ -348,6 +348,7 @@ func (b *browsePage) showHome() {
 
 // showHomeView pushes the Home page to the window, rebuilding it when stale.
 func (b *browsePage) showHomeView() {
+	b.lockQueueEditing(false)
 	if b.home == nil {
 		b.home = newHomeView(b)
 	}

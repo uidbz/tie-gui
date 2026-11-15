@@ -1096,7 +1096,9 @@ still wins on either kind of device:
   main pane (not the queue pane) so gallery-initiated `SetContent` calls keep
   the tabs; queue/settings/compact Now Playing clear it.
 - **Now Playing landscape** (`nowplaying.go`): a custom layout stacks cover
-  above controls in portrait and puts the cover on the left in landscape.
+  above controls in portrait; in landscape it shows the cover + controls on the
+  left and the album-grouped playlist on the right, with the transport controls
+  still on the page. See "Compact Now Playing landscape" below.
 
 - **Bottom panel** (`App.applyBottomBar`, `navbar.go`): every compact view
   pins mini bar + nav bar on one shared `panelBackground`; Now Playing (its
@@ -1345,6 +1347,70 @@ it and a persisted `cover` key is dropped on load. Details:
   software painter crashes), and `WidgetCell` never resized its content on
   the first layout pass (the vendored `container.Clip` drops its first
   layout), so the renderer resizes the content directly.
+- **Status polls must not reset selection.** `queuePage.applyStatus` compares
+  the playlist and current index before rebuilding. A queue-content change
+  rebuilds the rows (selection resets, as row identities changed); a
+  current-track-only poll calls `trackTable.refreshCurrent` /
+  `queueList.setCurrent`, which repaint the indicator in place. A queue that
+  survived an app restart retries metadata resolution a couple of polls
+  (`metaStale` / `metaTries`), then accepts the stub instead of clearing the
+  selection forever.
+- Double-taps use `FlexTable.doubleTapInterval()`, which reads the platform's
+  `fyne.Driver.DoubleTapDelay()` (clamped 300–700 ms), not a hard-coded 300 ms.
+  The grouped table's `OnRowDoubleTapped`/`OnRowActivated` bounds check uses
+  `rowCount()` (headers included), so the last tracks are not ignored.
+- While an album page is open, `queuePage.setEditingLocked(true)` disables
+  `FlexTable.DragEnabled` and hides the compact list's `≡` handles (plus a
+  toolbar hint); selection and playback stay live. The App unlocks on every
+  view that replaces the album page (compact playlist/settings/Now Playing).
+
+### tie-audio album page (`album.go`, `albuminfo.go`, `releasegroup/`)
+
+Opening an album runs `data.Session.LoadAlbum` off the UI goroutine; it
+resolves the release row fresh (Files-tree tiles carry no tags), groups sibling
+releases, and loads the selected release's tracks. The header shows the cover,
+title/artist/year, a technical line (`FLAC · ~912 kbps · 12 tracks · 48:12`),
+the release's tags + genres as chips, and a release picker when the group has
+more than one release.
+
+- **Track click is additive.** Clicking a track appends the *full release* (in
+  natural disc/track order, from the untouchable `b.albumTracks` slice) if it is
+  not already a contiguous run in the playlist, then `Goto`s the clicked track
+  and resumes. Clicking again inside an existing run only jumps. The table gets
+  a clone so header-click sorting never changes the queued order. "Play album"
+  keeps its explicit replace-the-queue behavior; search/history track lists use
+  `showTrackListView` and retain replace-on-click.
+- **Release groups** live in the top-level `releasegroup` package. A release
+  dir gets `(uid, release-group, G)` plus a reverse-indexed `(uid, member-of, G)`
+  edge; the group subject (`tie-type=release-group`) carries album/artist,
+  added-at, member-count and an optional thumbnail. The key is the
+  MusicBrainz release-group id when present, else normalized
+  `(album-artist, album)`; the group UID is a deterministic SHA-256 of the key,
+  so concurrent writers converge without a lookup index. `Ensure` is
+  idempotent, writes the MusicBrainz release descriptors, and tolerates
+  read-only stores (the picker then falls back to the session's `LatestAlbums`
+  cache).
+- `IndexCollection` is not extended (tie is not modified); tie-audio records
+  the technical summary (`audio-format`, `bitrate`, `bitrate-min`,
+  `bitrate-max`, `track-size`) on each release the first time it is opened, and
+  derives it on the fly from member rows for the other releases in the picker.
+  tie-fm's MusicBrainz apply calls `releasegroup.Ensure` with medium/type/date/
+  country/status, so matched albums get descriptors immediately.
+- Format comes from `media-type` (fallback filename extension); bitrate is the
+  average `filesize*8/duration` and is displayed with `~`. Cue segments share
+  one image and are excluded from bitrate math. Optional per-track Format and
+  Bitrate columns remain available through the Columns dialog.
+
+### Compact Now Playing landscape (`nowplaying.go`)
+
+In compact layout, rotating the Now Playing page to landscape puts the cover and
+the full controls in the left column and the album-grouped playlist in the right
+(`nowPlayingLayout` takes a third object). The playlist is a second `queueList`
+owned by `queuePage` (`npList`, fed by the same `rebuildTracks`, so the
+full-screen playlist keeps its own widget instance); `App.showNowPlaying`
+subscribes the queue page while the page is visible. Portrait keeps the
+existing cover-above-controls layout and hides the playlist. The player's
+`MinSize` ignores the playlist width so a portrait phone is not forced wider.
 
 ### Sidebar drawer (`gallery/drawer.go`, `gallery/filterchips.go`)
 

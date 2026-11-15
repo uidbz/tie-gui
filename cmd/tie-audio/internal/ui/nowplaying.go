@@ -30,6 +30,13 @@ type nowPlayingPage struct {
 	dur      *widget.Label
 	title    *widget.Label
 	subtitle *widget.Label
+
+	// coverArea/controlsColumn are repositioned by nowPlayingLayout. playlist,
+	// when set, is the album-grouped queue shown beside the cover in landscape.
+	coverArea      fyne.CanvasObject
+	controlsColumn fyne.CanvasObject
+	body           *fyne.Container
+	playlist       fyne.CanvasObject
 }
 
 // newNowPlayingPage builds the page. back is invoked by its Back button (and by
@@ -88,17 +95,31 @@ func newNowPlayingPage(p *player, back func()) *nowPlayingPage {
 	// block vertically centered in landscape while letting the VBox stretch
 	// horizontally in both orientations.
 	controlsColumn := container.NewVBox(layout.NewSpacer(), bottom, layout.NewSpacer())
-	body := container.New(nowPlayingLayout{}, coverArea, controlsColumn)
+	n.coverArea = coverArea
+	n.controlsColumn = controlsColumn
+	n.body = container.New(nowPlayingLayout{}, coverArea, controlsColumn)
 
-	n.object = container.NewBorder(header, nil, nil, nil, body)
+	n.object = container.NewBorder(header, nil, nil, nil, n.body)
 	return n
 }
 
-// nowPlayingLayout stacks the cover above the controls in portrait and puts
-// the cover on the left in landscape, where a phone's extra width would
-// otherwise be wasted by a tall column. The controls keep their intrinsic
-// height in portrait (pinned to the bottom) and center vertically beside the
-// cover in landscape.
+// setPlaylist installs the queue pane shown beside the cover in landscape.
+// Called by the App once the queue page exists.
+func (n *nowPlayingPage) setPlaylist(playlist fyne.CanvasObject) {
+	n.playlist = playlist
+	objs := []fyne.CanvasObject{n.coverArea, n.controlsColumn}
+	if playlist != nil {
+		objs = append(objs, playlist)
+	}
+	n.body.Objects = objs
+	n.body.Refresh()
+}
+
+// nowPlayingLayout stacks the cover above the controls in portrait and uses a
+// two-column layout in landscape. When a playlist pane is present (the compact
+// landscape player), the cover and controls share the left column and the
+// queue fills the right, so a phone's extra width shows the album art *and*
+// what is coming next instead of only the transport controls.
 type nowPlayingLayout struct{}
 
 func (nowPlayingLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
@@ -106,7 +127,45 @@ func (nowPlayingLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 		return
 	}
 	cover, controls := objects[0], objects[1]
-	if size.Width > size.Height {
+	var playlist fyne.CanvasObject
+	if len(objects) > 2 {
+		playlist = objects[2]
+	}
+	landscape := size.Width > size.Height
+
+	if landscape && playlist != nil {
+		if !playlist.Visible() {
+			playlist.Show()
+		}
+		leftW := size.Width * 0.46
+		if leftW < 240 {
+			leftW = 240
+		}
+		if leftW > 560 {
+			leftW = 560
+		}
+		if leftW > size.Width {
+			leftW = size.Width
+		}
+		controlsH := controls.MinSize().Height
+		if controlsH > size.Height*0.58 {
+			controlsH = size.Height * 0.58
+		}
+		if controlsH < 0 {
+			controlsH = 0
+		}
+		cover.Resize(fyne.NewSize(leftW, size.Height-controlsH))
+		cover.Move(fyne.NewPos(0, 0))
+		controls.Resize(fyne.NewSize(leftW, controlsH))
+		controls.Move(fyne.NewPos(0, size.Height-controlsH))
+		playlist.Resize(fyne.NewSize(size.Width-leftW, size.Height))
+		playlist.Move(fyne.NewPos(leftW, 0))
+		return
+	}
+	if playlist != nil && playlist.Visible() {
+		playlist.Hide()
+	}
+	if landscape {
 		half := size.Width / 2
 		cover.Resize(fyne.NewSize(half, size.Height))
 		cover.Move(fyne.NewPos(0, 0))
@@ -131,6 +190,8 @@ func (nowPlayingLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	cover, controls := objects[0], objects[1]
 	c := controls.MinSize()
 	cv := cover.MinSize()
+	// The playlist's width is deliberately ignored: in portrait it is hidden,
+	// and including it would force a phone's portrait window wider.
 	return fyne.NewSize(fyne.Max(c.Width, cv.Width), c.Height+cv.Height)
 }
 

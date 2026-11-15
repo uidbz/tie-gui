@@ -392,6 +392,9 @@ func NewApp(win fyne.Window, session *data.Session) *App {
 	if !a.compact {
 		a.shell.queuePanel = a.queue.Object()
 	}
+	// The compact landscape Now Playing page shows the queue beside the cover.
+	// It gets a second list instance fed by the same queue model.
+	a.playing.setPlaylist(a.queue.NowPlayingPlaylist())
 
 	a.browse = newBrowsePage(fyne.CurrentApp(), a.shell, session, a.covers, a.compact)
 	a.browse.transport = a.player
@@ -805,6 +808,9 @@ func (a *App) showNowPlaying() {
 	}
 	a.browse.setViewTabsEnabled(false)
 	a.setView(viewNowPlaying)
+	// The landscape page embeds the queue; make sure its status listener is
+	// live even when Now Playing was opened from the wall.
+	a.queue.show()
 	a.win.SetContent(a.playing.Object())
 }
 
@@ -825,6 +831,11 @@ func (a *App) leaveNowPlaying() {
 func (a *App) setView(v appView) {
 	if v != a.view {
 		a.prevView = a.view
+	}
+	if v != viewBrowse && a.browse != nil {
+		// The album page is no longer the visible content, so playlist
+		// reordering may resume (compact playlist/settings/Now Playing).
+		a.browse.unlockQueueEditing()
 	}
 	a.view = v
 	a.applyBottomBar()

@@ -214,13 +214,14 @@ func TestWallTableLiveIntegration(t *testing.T) {
 		t.Error("cover mode did not restore the gallery content")
 	}
 
-	// The table view's own button row carries the way back to the cover grid.
+	// In the regular layout the desktop view tabs carry the way back to the
+	// cover grid (the table's own button row only has it in compact mode).
 	a.session.Cfg.BrowseView = config.BrowseTable
 	a.browse.showWall()
 	var coverBtn *widget.Button
 	var findBtn func(o fyne.CanvasObject) bool
 	findBtn = func(o fyne.CanvasObject) bool {
-		if b, ok := o.(*widget.Button); ok && b.Text == "Cover view" {
+		if b, ok := o.(*widget.Button); ok && (b.Text == "Cover view" || b.Text == "Covers") {
 			coverBtn = b
 			return true
 		}

@@ -205,6 +205,19 @@ func (q *queueList) setTracks(tracks []data.Track, current int) {
 	}
 }
 
+// setCurrent updates only the playing-row marker, without rebuilding the rows
+// (and without disturbing a selection elsewhere).
+func (q *queueList) setCurrent(current int) {
+	q.current = current
+	q.list.Refresh()
+}
+
+// setEditingLocked refreshes the rows so their reorder handles appear or
+// disappear with the page's lock state (row.set consults page.editingLocked).
+func (q *queueList) setEditingLocked(bool) {
+	q.list.Refresh()
+}
+
 // reveal scrolls the list to the row of the given playlist index.
 func (q *queueList) reveal(index int) {
 	for i, r := range q.rows {
@@ -363,6 +376,11 @@ func (r *queueListRow) set(row queueRow, playing bool) {
 	} else {
 		r.duration.SetText("")
 	}
+	if r.owner.page.editingLocked() {
+		r.handle.Hide()
+	} else {
+		r.handle.Show()
+	}
 }
 
 // Tapped plays the tapped track. Album headers ignore taps: their actions are
@@ -416,7 +434,7 @@ func newQueueDragHandle(row *queueListRow) *queueDragHandle {
 func (h *queueDragHandle) Dragged(e *fyne.DragEvent) {
 	page := h.row.owner.page
 	row := h.row.row
-	if row.kind != queueRowTrack {
+	if row.kind != queueRowTrack || page.editingLocked() {
 		return
 	}
 	if !h.dragging {

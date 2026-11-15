@@ -269,15 +269,19 @@ func trackFromMatch(m client.SearchMatch) Track {
 		return n
 	}
 	t := Track{
-		Hash:     m.Key,
-		Title:    client.RowFirst(row, client.RelTitle),
-		Artist:   client.RowFirst(row, client.RelArtist),
-		Album:    client.RowFirst(row, client.RelAlbum),
-		Year:     client.RowFirst(row, client.RelYear),
-		TrackNo:  atoi(client.RelTrack),
-		Disc:     atoi(client.RelDisc),
-		Filename: client.RowFirst(row, client.RelFilename),
-		Duration: atof(client.RelDuration),
+		Hash:      m.Key,
+		Title:     client.RowFirst(row, client.RelTitle),
+		Artist:    client.RowFirst(row, client.RelArtist),
+		Album:     client.RowFirst(row, client.RelAlbum),
+		Year:      client.RowFirst(row, client.RelYear),
+		TrackNo:   atoi(client.RelTrack),
+		Disc:      atoi(client.RelDisc),
+		Filename:  client.RowFirst(row, client.RelFilename),
+		Duration:  atof(client.RelDuration),
+		MediaType: client.RowFirst(row, client.RelMediaType),
+	}
+	if n, err := strconv.ParseInt(client.RowFirst(row, client.RelFilesize), 10, 64); err == nil {
+		t.Size = n
 	}
 	// Same album-resolution order as the album wall: membership first
 	// (playlists/disc folders keep one parent), then the filing dir, then

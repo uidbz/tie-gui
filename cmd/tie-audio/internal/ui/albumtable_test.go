@@ -3,6 +3,8 @@ package ui
 import (
 	"reflect"
 	"testing"
+
+	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/data"
 )
 
 func columnKeys(cols []albumColumn) []string {
@@ -49,6 +51,27 @@ func TestResolveAlbumColumnsKeepsOrderAndDropsJunk(t *testing.T) {
 	// A config listing only stale keys must not produce an empty table.
 	if got := resolveAlbumColumns([]string{"gone", "also-gone"}, compactAlbumColumns, allAlbumColumns); len(got) != len(compactAlbumColumns) {
 		t.Errorf("stale-only config resolved to %v, want the fallback set", columnKeys(got))
+	}
+}
+
+// The optional Format/Bitrate columns are available but not in the default
+// album set, so existing configs are unaffected.
+func TestTechColumnsAreOptional(t *testing.T) {
+	for _, key := range []string{"format", "bitrate"} {
+		if _, ok := lookupAlbumColumn(key, allAlbumColumns); !ok {
+			t.Errorf("%s not available in the album column catalog", key)
+		}
+		if _, ok := lookupAlbumColumn(key, defaultAlbumColumns); ok {
+			t.Errorf("%s unexpectedly in the default album columns", key)
+		}
+	}
+	at := &trackTable{}
+	tr := data.Track{MediaType: "audio/flac", Size: 30_000_000, Duration: 300}
+	if got := at.cellValue("format", tr); got != "FLAC" {
+		t.Errorf("format cell = %q, want FLAC", got)
+	}
+	if got := at.cellValue("bitrate", tr); got != "~800 kbps" {
+		t.Errorf("bitrate cell = %q, want ~800 kbps", got)
 	}
 }
 

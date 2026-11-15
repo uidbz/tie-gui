@@ -34,6 +34,8 @@ var allAlbumColumns = []albumColumn{
 	{"album", "Album"},
 	{"year", "Year"},
 	{"duration", "Duration"},
+	{"format", "Format"},
+	{"bitrate", "Bitrate"},
 }
 
 // defaultAlbumColumns is the album view's default set: every column except the
@@ -299,14 +301,17 @@ func newTrackTable(win fyne.Window, tracks []data.Track, colKeys []string, onPla
 	}
 	if at.onPlay != nil {
 		at.table.OnRowActivated = func(row int) {
-			if row >= 0 && row < len(at.tracks) {
+			if row >= 0 && row < at.rowCount() {
 				at.onPlay(row)
 			}
 		}
 	}
 	if at.opts.onDoubleTap != nil {
 		at.table.OnRowDoubleTapped = func(row int) {
-			if row >= 0 && row < len(at.tracks) {
+			// Grouped tables include album header rows in their display row
+			// count; bounding by len(tracks) silently rejected every row after
+			// the number of tracks.
+			if row >= 0 && row < at.rowCount() {
 				at.opts.onDoubleTap(row)
 			}
 		}
@@ -410,6 +415,13 @@ func (at *trackTable) cellValue(key string, t data.Track) string {
 	case "duration":
 		if t.Duration > 0 {
 			return formatDuration(t.Duration)
+		}
+		return ""
+	case "format":
+		return t.Format()
+	case "bitrate":
+		if br := t.BitrateKbps(); br > 0 {
+			return fmt.Sprintf("~%d kbps", br)
 		}
 		return ""
 	}
@@ -539,6 +551,10 @@ func (at *trackTable) compare(key string, a, b data.Track) int {
 		return strings.Compare(strings.ToLower(a.Artist), strings.ToLower(b.Artist))
 	case "album":
 		return strings.Compare(strings.ToLower(a.Album), strings.ToLower(b.Album))
+	case "format":
+		return strings.Compare(strings.ToLower(a.Format()), strings.ToLower(b.Format()))
+	case "bitrate":
+		return a.BitrateKbps() - b.BitrateKbps()
 	}
 	return 0
 }
@@ -554,6 +570,29 @@ func (at *trackTable) applyColumnConfig() {
 		at.table.GetFlexTable().SelectColumn = at.colOffset() + len(at.cols)
 	}
 	at.setColumnWidths()
+}
+
+// rowCount is the number of rendered display rows (grouped mode includes the
+// album header rows).
+func (at *trackTable) rowCount() int {
+	if at.opts.grouped {
+		return len(at.rows)
+	}
+	return len(at.tracks)
+}
+
+// setReorderEnabled turns row dragging/reordering on or off. The album view
+// locks it while open so a stray drag in the adjacent playlist pane cannot
+// reorder the queue. Selection and taps stay enabled.
+func (at *trackTable) setReorderEnabled(on bool) {
+	at.table.GetFlexTable().DragEnabled = on
+}
+
+// refreshCurrent repaints the play indicator without swapping the table data,
+// so a status poll that only changes the current track preserves the user's
+// selection.
+func (at *trackTable) refreshCurrent() {
+	at.table.GetFlexTable().Refresh()
 }
 
 // selectedRows returns the currently selected display-row indices, sorted.
@@ -581,7 +620,7 @@ func (at *trackTable) hideInsertionLine() { at.table.GetFlexTable().HideInsertio
 const indicatorWidth float32 = 32
 
 func columnFixedWidth(key string) float32 {
-	fixed := map[string]float32{"cover": 44, "trackno": 70, "year": 70, "duration": 90, "artist": 180, "album": 180, "kind": 80}
+	fixed := map[string]float32{"cover": 44, "trackno": 70, "year": 70, "duration": 90, "artist": 180, "album": 180, "kind": 80, "format": 90, "bitrate": 110}
 	if w := fixed[key]; w > 0 {
 		return w
 	}

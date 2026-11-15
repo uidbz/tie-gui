@@ -13,6 +13,8 @@ import (
 
 	"github.com/uidbz/tie/client"
 	"github.com/uidbz/tie/io/getlib"
+
+	"github.com/uidbz/tie-gui/releasegroup"
 )
 
 // PlaylistTag is the tie tag every saved playlist carries, so playlists are a
@@ -62,6 +64,26 @@ type Album struct {
 	TrackCount int
 	Duration   float64 // total seconds
 	Stats      client.PlayStats
+
+	// Technical summary, stored on the album row by releasegroup.RecordSummary
+	// (or derived from the tracks on open when absent).
+	AudioFormat string // "FLAC", "MP3", "Mixed", "" when unknown
+	BitrateKbps int    // average
+	BitrateMin  int
+	BitrateMax  int
+	TotalSize   int64
+
+	// Release grouping (releasegroup package). ReleaseGroupUID is the group
+	// subject this release belongs to; the remaining fields are MusicBrainz
+	// descriptors written by tie-fm or tie-audio.
+	ReleaseGroupUID  string
+	ReleaseGroupMBID string
+	ReleaseFormat    string
+	ReleaseType      string
+	ReleaseDate      string
+	ReleaseCountry   string
+	ReleaseStatus    string
+	ReleaseEdition   string
 }
 
 // Display returns the album's label, falling back to the last path component.
@@ -83,6 +105,11 @@ type Track struct {
 	Disc     int // disc number, 0 when unknown
 	Filename string
 	Duration float64 // playing time in seconds, 0 when unknown
+	// MediaType is tie's sniffed content type (audio/flac, audio/mpeg, …);
+	// Size is the blob size in bytes. They feed the album page's format and
+	// average-bitrate summary. Zero when tie does not know them.
+	MediaType string
+	Size      int64
 	// AlbumUID identifies the album this track belongs to: the owning audio-dir
 	// UID, or the track's own hash for a standalone track. It is what album
 	// artwork and playlist grouping key off, so a queue assembled from several
@@ -540,6 +567,20 @@ func classifyAlbum(row client.Row) (Album, bool) {
 	}
 	a.TrackCount, _ = strconv.Atoi(client.RowFirst(row, client.RelTrackCount))
 	a.Duration, _ = strconv.ParseFloat(client.RowFirst(row, client.RelDuration), 64)
+	// Release grouping and technical summary (written by releasegroup).
+	a.ReleaseGroupUID = client.RowFirst(row, releasegroup.RelReleaseGroup)
+	a.ReleaseGroupMBID = client.RowFirst(row, releasegroup.RelMBReleaseGroupID)
+	a.ReleaseFormat = client.RowFirst(row, releasegroup.RelReleaseFormat)
+	a.ReleaseType = client.RowFirst(row, releasegroup.RelReleaseType)
+	a.ReleaseDate = client.RowFirst(row, releasegroup.RelReleaseDate)
+	a.ReleaseCountry = client.RowFirst(row, releasegroup.RelReleaseCountry)
+	a.ReleaseStatus = client.RowFirst(row, releasegroup.RelReleaseStatus)
+	a.ReleaseEdition = client.RowFirst(row, releasegroup.RelReleaseEdition)
+	a.AudioFormat = client.RowFirst(row, releasegroup.RelAudioFormat)
+	a.BitrateKbps, _ = strconv.Atoi(client.RowFirst(row, releasegroup.RelBitrate))
+	a.BitrateMin, _ = strconv.Atoi(client.RowFirst(row, releasegroup.RelBitrateMin))
+	a.BitrateMax, _ = strconv.Atoi(client.RowFirst(row, releasegroup.RelBitrateMax))
+	a.TotalSize, _ = strconv.ParseInt(client.RowFirst(row, releasegroup.RelTrackSize), 10, 64)
 	switch {
 	case client.IsPlaylistRow(row):
 		a.Kind = AlbumPlaylist
@@ -779,6 +820,10 @@ func trackFromRow(row client.Row, excludeParent string) Track {
 	t.Album = client.RowFirst(row, client.RelAlbum)
 	t.Year = client.RowFirst(row, client.RelYear)
 	t.Filename = client.RowFirst(row, client.RelFilename)
+	t.MediaType = client.RowFirst(row, client.RelMediaType)
+	if n, err := strconv.ParseInt(client.RowFirst(row, client.RelFilesize), 10, 64); err == nil {
+		t.Size = n
+	}
 	t.AlbumUID = trackAlbumUID(client.RowValues(row, client.RelParent), excludeParent)
 	if n, err := strconv.Atoi(client.RowFirst(row, client.RelTrack)); err == nil {
 		t.TrackNo = n

@@ -37,6 +37,52 @@ func TestNowPlayingLayoutLandscape(t *testing.T) {
 	}
 }
 
+// With a playlist pane attached, landscape puts the cover and controls in the
+// left column and the queue on the right. Portrait keeps the queue hidden.
+func TestNowPlayingLayoutLandscapePlaylist(t *testing.T) {
+	test.NewApp()
+	cover := canvas.NewRectangle(color.Black)
+	controls := container.NewVBox(widget.NewLabel("controls"))
+	playlist := container.NewVBox(widget.NewLabel("playlist"))
+
+	nowPlayingLayout{}.Layout([]fyne.CanvasObject{cover, controls, playlist}, fyne.NewSize(900, 420))
+	if !playlist.Visible() {
+		t.Fatal("landscape playlist is hidden")
+	}
+	if playlist.Position().X < 350 || playlist.Size().Width < 350 {
+		t.Errorf("playlist at %v size %v, want the right-hand pane", playlist.Position(), playlist.Size())
+	}
+	if cover.Position().X != 0 || controls.Position().Y <= cover.Position().Y {
+		t.Errorf("cover/controls not stacked in the left column: cover %v, controls %v", cover.Position(), controls.Position())
+	}
+
+	nowPlayingLayout{}.Layout([]fyne.CanvasObject{cover, controls, playlist}, fyne.NewSize(420, 800))
+	if playlist.Visible() {
+		t.Error("portrait playlist is visible, want hidden")
+	}
+}
+
+// The page wiring keeps the playlist pane in landscape and hides it again in
+// portrait when the window rotates.
+func TestNowPlayingPagePlaylistWiring(t *testing.T) {
+	newTestApp(t)
+	p := newPlayer(&fakeBackend{}, nil)
+	page := newNowPlayingPage(p, func() {})
+	playlist := widget.NewLabel("playlist")
+	page.setPlaylist(playlist)
+	w := test.NewWindow(page.Object())
+	defer w.Close()
+
+	w.Resize(fyne.NewSize(900, 420))
+	if !playlist.Visible() {
+		t.Error("playlist hidden in landscape")
+	}
+	w.Resize(fyne.NewSize(420, 900))
+	if playlist.Visible() {
+		t.Error("playlist visible in portrait")
+	}
+}
+
 // In portrait the cover stays above the controls, which are pinned to the
 // bottom.
 func TestNowPlayingLayoutPortrait(t *testing.T) {

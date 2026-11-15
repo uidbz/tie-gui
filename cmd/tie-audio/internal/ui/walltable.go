@@ -405,6 +405,9 @@ func (b *browsePage) setWallAlbums(albums []data.Album) {
 // showWall pushes the wall to the window in the configured rendering: the
 // cover grid, the album table, or the current track's large cover.
 func (b *browsePage) showWall() {
+	// A wall feed replaces any open album; forget it and unlock the adjacent
+	// playlist.
+	b.clearAlbumState()
 	if b.onFeedChanged != nil {
 		defer b.onFeedChanged()
 	}

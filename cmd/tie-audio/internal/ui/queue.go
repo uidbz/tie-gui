@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"path"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -52,9 +53,23 @@ type queuePage struct {
 	// open while one is already up.
 	saveDialogOpen bool
 
-	table     *trackTable
-	list      *queueList
+	table *trackTable
+	list  *queueList
+	// npList renders the queue inside the compact landscape Now Playing page.
+	// It is a second list (never the same widget as list) because Fyne objects
+	// cannot have two parents; both are fed by rebuildTracks.
+	npList    *queueList
 	repeatBtn *widget.Button
+
+	// editLocked disables reordering while an album page is open. Selection,
+	// taps and playing still work; only drag moves are suppressed.
+	editLocked bool
+	lockLabel  *widget.Label
+	// metaStale marks playlist entries whose metadata the player's resolver
+	// has not registered yet (a queue that survived an app restart). applyStatus
+	// retries a couple of polls without turning this into an endless rebuild.
+	metaStale bool
+	metaTries int
 	// toolbarHolder / bodyHolder are swapped in place when the layout mode
 	// changes, so the page object handed to the shell stays the same.
 	toolbarHolder *fyne.Container
@@ -230,6 +245,10 @@ func (q *queuePage) playlistGapAt(displayGap int) int {
 func (q *queuePage) buildToolbar() fyne.CanvasObject {
 	title := widget.NewLabelWithStyle("Playlist", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 
+	q.lockLabel = widget.NewLabel("")
+	q.lockLabel.Importance = widget.LowImportance
+	q.lockLabel.Hide()
+
 	if q.compact {
 		shuffle := widget.NewButtonWithIcon("", theme.MediaReplayIcon(), q.shuffle)
 		save := widget.NewButtonWithIcon("", theme.DocumentSaveIcon(), q.saveQueue)
@@ -237,7 +256,8 @@ func (q *queuePage) buildToolbar() fyne.CanvasObject {
 		q.repeatBtn = widget.NewButton("", q.toggleRepeat)
 		q.refreshRepeatLabel()
 		row := container.NewBorder(nil, nil, nil, container.NewHBox(shuffle, q.repeatBtn, save, clear), title)
-		return container.NewVBox(row, widget.NewSeparator())
+		q.refreshLockLabel()
+		return container.NewVBox(row, q.lockLabel, widget.NewSeparator())
 	}
 
 	shuffle := widget.NewButtonWithIcon("Shuffle", theme.MediaReplayIcon(), q.shuffle)
@@ -248,7 +268,8 @@ func (q *queuePage) buildToolbar() fyne.CanvasObject {
 	q.refreshRepeatLabel()
 
 	buttons := container.NewHBox(shuffle, q.repeatBtn, save, clear, columns)
-	return container.NewVBox(buttons, title, widget.NewSeparator())
+	q.refreshLockLabel()
+	return container.NewVBox(buttons, title, q.lockLabel, widget.NewSeparator())
 }
 
 // show binds the page to the transport's status poll and triggers an immediate
@@ -326,9 +347,42 @@ func (q *queuePage) applyStatus(s playback.Status) {
 	if q.dragging || q.pending > 0 {
 		return
 	}
+	changed := !slices.Equal(q.playlist, s.Playlist)
+	currentChanged := q.current != s.CurrentTrack
+	if !changed && !currentChanged && !q.metaStale {
+		if q.revealPending {
+			q.revealPending = false
+			q.revealCurrent()
+		}
+		return
+	}
+
 	q.playlist = append(q.playlist[:0], s.Playlist...)
 	q.current = s.CurrentTrack
-	q.rebuildTracks()
+	switch {
+	case changed:
+		q.metaTries = 2
+		q.rebuildTracks()
+	case q.metaStale && q.metaTries > 0:
+		// The queue survived an app restart: its metadata is resolved in the
+		// background by the transport. Retry a couple of polls so the labels
+		// fill in, then accept the stub rather than rebuilding forever (which
+		// would keep clearing the user's selection).
+		q.metaTries--
+		q.rebuildTracks()
+	case q.metaStale:
+		// Retries exhausted: watch for the resolver to land its metadata, but
+		// do not rebuild every poll until then.
+		if q.metadataReady() {
+			q.rebuildTracks()
+		} else {
+			q.refreshCurrent()
+		}
+	default:
+		// A status-only refresh must not swap the table data: SetData clears
+		// the selection. Repaint the play indicator in place instead.
+		q.refreshCurrent()
+	}
 	if q.revealPending {
 		q.revealPending = false
 		q.revealCurrent()
@@ -342,15 +396,62 @@ func (q *queuePage) applyStatus(s playback.Status) {
 // lets a layout-mode switch show a populated view immediately.
 func (q *queuePage) rebuildTracks() {
 	q.qtracks = q.qtracks[:0]
+	stale := false
 	for _, url := range q.playlist {
 		if m, ok := q.transport.TrackMeta(url); ok {
 			q.qtracks = append(q.qtracks, m)
 		} else {
+			stale = true
 			q.qtracks = append(q.qtracks, data.Track{Filename: path.Base(url)})
 		}
 	}
+	if stale && !q.metaStale {
+		q.metaTries = 2
+	}
+	q.metaStale = stale
 	q.table.setTracks(q.qtracks)
 	q.list.setTracks(q.qtracks, q.current)
+	if q.npList != nil {
+		q.npList.setTracks(q.qtracks, q.current)
+	}
+}
+
+// metadataReady reports whether every queued URL now has track metadata. It
+// is polled only while metaStale is set, so an externally-owned queue repaints
+// once when the transport's resolver finishes.
+func (q *queuePage) metadataReady() bool {
+	for _, url := range q.playlist {
+		if _, ok := q.transport.TrackMeta(url); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// refreshCurrent repaints the playing row/indicator without replacing the row
+// data, preserving any selection the user has made.
+func (q *queuePage) refreshCurrent() {
+	q.table.refreshCurrent()
+	q.list.setCurrent(q.current)
+	if q.npList != nil {
+		q.npList.setCurrent(q.current)
+	}
+}
+
+// NowPlayingPlaylist returns the queue as an embeddable playlist pane for the
+// compact landscape Now Playing page. A second queueList is used so the
+// full-screen playlist view keeps its own widget instance.
+func (q *queuePage) NowPlayingPlaylist() fyne.CanvasObject {
+	if q.npList == nil {
+		q.npList = newQueueList(q)
+		q.npList.setTracks(q.qtracks, q.current)
+		q.npList.setEditingLocked(q.editLocked)
+	}
+	title := widget.NewLabelWithStyle("Playlist", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	return container.NewBorder(
+		container.NewVBox(title, widget.NewSeparator()), nil, nil, nil,
+		q.npList.Object(),
+	)
 }
 
 // revealCurrentSoon scrolls to the playing track now and again once the
@@ -382,9 +483,64 @@ func (q *queuePage) revealCurrent() {
 // queueLen is the number of entries in the queue, for drag clamping.
 func (q *queuePage) queueLen() int { return len(q.playlist) }
 
+// albumRun reports the first queue position where urls appears as one
+// contiguous run. The album page uses it to avoid adding an album twice when a
+// track click should simply jump into the copy already queued.
+func (q *queuePage) albumRun(urls []string) (int, bool) {
+	if len(urls) == 0 || len(urls) > len(q.playlist) {
+		return 0, false
+	}
+	for i := 0; i+len(urls) <= len(q.playlist); i++ {
+		if slices.Equal(q.playlist[i:i+len(urls)], urls) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // setDragging marks a gesture in progress so status polls don't rebuild the
 // rows mid-drag (which would pull the row out from under the finger).
 func (q *queuePage) setDragging(on bool) { q.dragging = on }
+
+// setEditingLocked disables queue reordering (the album view uses it so a
+// stray drag beside the album cannot reorder the playlist). It never disables
+// selection or playback.
+func (q *queuePage) setEditingLocked(locked bool) {
+	if q.editLocked == locked {
+		return
+	}
+	q.editLocked = locked
+	q.table.setReorderEnabled(!locked)
+	q.list.setEditingLocked(locked)
+	if q.npList != nil {
+		q.npList.setEditingLocked(locked)
+	}
+	q.refreshLockLabel()
+}
+
+// editingLocked reports the current reorder lock (read by the compact drag
+// handle).
+func (q *queuePage) editingLocked() bool { return q.editLocked }
+
+// refreshLockLabel updates the toolbar hint that explains why drag handles do
+// nothing while an album is open.
+func (q *queuePage) refreshLockLabel() {
+	if q.lockLabel == nil {
+		return
+	}
+	if q.editLocked {
+		q.lockLabel.SetText("Reordering locked while viewing an album")
+		q.lockLabel.Show()
+	} else {
+		q.lockLabel.Hide()
+	}
+	if q.toolbarHolder != nil {
+		q.toolbarHolder.Refresh()
+	}
+	if q.object != nil {
+		q.object.Refresh()
+	}
+}
 
 // moveTrack relocates one queue entry, updating the rows immediately and
 // committing to the backend; the next poll reconciles any drift.
@@ -501,6 +657,9 @@ func (q *queuePage) showAlbumRowMenu(row queueRow, pos fyne.Position) {
 // selection when the grabbed row is selected, else just that row), and marks the
 // drag guard so status polls don't rebuild the table mid-gesture.
 func (q *queuePage) onDragStart(row int) {
+	if q.editLocked {
+		return
+	}
 	q.dragging = true
 	q.dragFrom = row
 	q.dragRows = []int{row}
@@ -516,6 +675,9 @@ func (q *queuePage) onDragStart(row int) {
 // being dragged (or the count, for a multi-row drag), so the reorder gesture has
 // visible feedback.
 func (q *queuePage) onDragMove(pos fyne.Position) {
+	if q.editLocked {
+		return
+	}
 	if q.dragGhost == nil {
 		text := q.trackLabel(q.playlistIndexForRow(q.dragFrom))
 		if len(q.dragRows) > 1 {
@@ -578,6 +740,11 @@ func (q *queuePage) insertTracksAt(gap int, urls []string, meta []data.Track) {
 // multi-row selection is diffed into a sequence of single-item moves that
 // reproduce the new order.
 func (q *queuePage) onReorder(from, to int) {
+	if q.editLocked {
+		q.dragging = false
+		q.clearDragGhost()
+		return
+	}
 	q.dragging = false
 	q.clearDragGhost()
 	sel := q.dragRows

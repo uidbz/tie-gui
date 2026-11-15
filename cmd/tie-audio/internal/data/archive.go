@@ -133,7 +133,10 @@ func (s *Session) resolveArchive(a Album, host client.FileHost) ([]Track, error)
 			if err != nil {
 				return nil, fmt.Errorf("hashing %s: %w", m.Name, err)
 			}
-			t := Track{Hash: hash, Filename: path.Base(m.Name), AlbumUID: a.UID}
+			t := Track{Hash: hash, Filename: path.Base(m.Name), AlbumUID: a.UID, Size: int64(len(data))}
+			if mt := archiveMemberMediaType(m.Name); mt != "" {
+				t.MediaType = mt
+			}
 			if meta, err := tag.ReadFrom(bytes.NewReader(data)); err == nil {
 				t.Title = meta.Title()
 				t.Artist = meta.Artist()
@@ -233,6 +236,31 @@ func (s *Session) resolveArchive(a Album, host client.FileHost) ([]Track, error)
 		}
 	}
 	return tracks, nil
+}
+
+// archiveMemberMediaType maps a member filename to the media type tie records
+// for standalone imports, so an archive track's format summary matches a dir
+// rip's.
+func archiveMemberMediaType(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".flac":
+		return "audio/flac"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".ogg", ".oga":
+		return "audio/ogg"
+	case ".opus":
+		return "audio/opus"
+	case ".wav":
+		return "audio/wav"
+	case ".m4a":
+		return "audio/mp4"
+	case ".aac":
+		return "audio/aac"
+	case ".ape":
+		return "audio/x-ape"
+	}
+	return ""
 }
 
 // readArchiveMember extracts one member's bytes from an in-memory archive.

@@ -85,13 +85,61 @@ func realAlbum(t *testing.T, durations ...int) []string {
 	return urls
 }
 
-// pwplayLogPath locates the server's stderr log (env.sh's PWPLAY_LOG, or the
-// default location under the test-env).
+// pwplayLogPath locates the server's stderr log. PWPLAY_LOG (set by the
+// test-env's env.sh when the test itself starts the server) wins. Otherwise the
+// server may be a system service whose stdout/stderr points at its own log; on
+// Linux, resolve the running pwplay-server process's fd 2 so the test reads the
+// log the live decoder actually writes. The bundled test-env log is the last
+// resort (and may be stale when another instance owns :8080).
 func pwplayLogPath() string {
 	if p := os.Getenv("PWPLAY_LOG"); p != "" {
 		return p
 	}
+	if p := pwplayLogFromProc(); p != "" {
+		return p
+	}
 	return filepath.Join("..", "..", "test-env", "logs", "pwplay-server.log")
+}
+
+// pwplayLogFromProc finds the running pwplay-server's stderr target through
+// /proc. Returns "" where /proc is unavailable or the fd is not a file.
+func pwplayLogFromProc() string {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !isAllDigits(e.Name()) {
+			continue
+		}
+		comm, err := os.ReadFile(filepath.Join("/proc", e.Name(), "comm"))
+		if err != nil || strings.TrimSpace(string(comm)) != "pwplay-server" {
+			continue
+		}
+		for _, fd := range []string{"2", "1"} {
+			target, err := os.Readlink(filepath.Join("/proc", e.Name(), "fd", fd))
+			if err != nil {
+				continue
+			}
+			target = strings.TrimSuffix(target, " (deleted)")
+			if fi, err := os.Stat(target); err == nil && !fi.IsDir() {
+				return target
+			}
+		}
+	}
+	return ""
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func logSize(t *testing.T, path string) int64 {

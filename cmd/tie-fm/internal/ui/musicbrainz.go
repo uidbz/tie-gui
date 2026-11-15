@@ -17,6 +17,7 @@ import (
 	"github.com/uidbz/tie-gui/cmd/tie-fm/internal/config"
 	"github.com/uidbz/tie-gui/cmd/tie-fm/internal/musicbrainz"
 	"github.com/uidbz/tie-gui/gallery"
+	"github.com/uidbz/tie-gui/releasegroup"
 	"github.com/uidbz/tie-gui/tiethumb"
 )
 
@@ -149,6 +150,22 @@ func applyReleaseToAlbum(tc *client.TieClient, albumURI string, rel *musicbrainz
 	if rel.Artist.MBID != "" {
 		batch.Set(dirKey, relMBArtistID, []string{rel.Artist.MBID})
 	}
+	// Release descriptors: what the tie-audio release picker labels show.
+	if v := releaseMediumSummary(rel); v != "" {
+		batch.Set(dirKey, releasegroup.RelReleaseFormat, []string{v})
+	}
+	if v := releaseTypeSummary(rel); v != "" {
+		batch.Set(dirKey, releasegroup.RelReleaseType, []string{v})
+	}
+	if rel.Date != "" {
+		batch.Set(dirKey, releasegroup.RelReleaseDate, []string{rel.Date})
+	}
+	if rel.Country != "" {
+		batch.Set(dirKey, releasegroup.RelReleaseCountry, []string{rel.Country})
+	}
+	if rel.Status != "" {
+		batch.Set(dirKey, releasegroup.RelReleaseStatus, []string{rel.Status})
+	}
 
 	files, err := tieFilesUnder(tc, uid)
 	if err != nil {
@@ -236,6 +253,28 @@ func applyReleaseToAlbum(tc *client.TieClient, albumURI string, rel *musicbrainz
 		return err
 	}
 
+	// Group this release with the other editions of the same album and record
+	// the descriptors the picker shows (medium, type, date, country, status).
+	// Best effort: a read-only collection can still be tagged.
+	rgKey := releasegroup.Key(rel.ReleaseGroupMBID, artist, rel.Title)
+	groupName := rel.ReleaseGroupTitle
+	if groupName == "" {
+		groupName = rel.Title
+	}
+	_, _ = releasegroup.Ensure(tc, dirKey, releasegroup.Info{
+		GroupKey:         rgKey,
+		GroupName:        groupName,
+		Artist:           artist,
+		MBReleaseID:      rel.MBID,
+		MBReleaseGroupID: rel.ReleaseGroupMBID,
+		MBArtistID:       rel.Artist.MBID,
+		Format:           releaseMediumSummary(rel),
+		Type:             releaseTypeSummary(rel),
+		Date:             rel.Date,
+		Country:          rel.Country,
+		Status:           rel.Status,
+	})
+
 	// Genres become ordinary tags (union with existing), so they are
 	// browsable in the tag panel and queryable in tie-audio.
 	if len(rel.Genres) > 0 {
@@ -266,6 +305,49 @@ func applyReleaseToAlbum(tc *client.TieClient, albumURI string, rel *musicbrainz
 		_ = ensureAlbumCoverArt(tc, uid, rel, settings)
 	}
 	return nil
+}
+
+// releaseMediumSummary describes a release's media, e.g. "CD", "2×CD" or
+// "CD + DVD". It feeds the release picker's one-line label.
+func releaseMediumSummary(rel *musicbrainz.Release) string {
+	if rel == nil || len(rel.Mediums) == 0 {
+		return ""
+	}
+	counts := map[string]int{}
+	var order []string
+	for _, m := range rel.Mediums {
+		f := strings.TrimSpace(m.Format)
+		if f == "" {
+			continue
+		}
+		if counts[f] == 0 {
+			order = append(order, f)
+		}
+		counts[f]++
+	}
+	parts := make([]string, 0, len(order))
+	for _, f := range order {
+		if counts[f] == 1 {
+			parts = append(parts, f)
+		} else {
+			parts = append(parts, fmt.Sprintf("%d×%s", counts[f], f))
+		}
+	}
+	return strings.Join(parts, " + ")
+}
+
+// releaseTypeSummary renders the release group's primary and secondary types,
+// e.g. "Album" or "Album · Live".
+func releaseTypeSummary(rel *musicbrainz.Release) string {
+	if rel == nil {
+		return ""
+	}
+	parts := make([]string, 0, 1+len(rel.SecondaryTypes))
+	if rel.PrimaryType != "" {
+		parts = append(parts, rel.PrimaryType)
+	}
+	parts = append(parts, rel.SecondaryTypes...)
+	return strings.Join(parts, " · ")
 }
 
 // applyRecordingToFile writes a single-track MusicBrainz match onto a file.

@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2/test"
 
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/data"
+	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/playback"
 )
 
 // groupedQueuePage builds a queue page whose playlist holds two albums of two
@@ -164,6 +165,73 @@ func TestQueueTitleCellRendersBothKinds(t *testing.T) {
 	q.table.updateGroupedCell(titleCol, 1, cell) // track row
 	if cell.trackLabel.Text != "A One" {
 		t.Errorf("track cell label = %q, want A One", cell.trackLabel.Text)
+	}
+}
+
+// A status poll that only changes the current track must not swap the table
+// data: SetData clears the selection, which made rows seem unselectable while
+// the 500 ms poll ran. A genuine queue change still clears it.
+func TestQueueSelectionSurvivesStatusPoll(t *testing.T) {
+	q := groupedQueuePage(t)
+	ft := q.table.table.GetFlexTable()
+	ft.SelectRow(1)
+	if got := q.table.selectedRows(); len(got) != 1 {
+		t.Fatalf("selection = %v, want one row", got)
+	}
+
+	// Identical playlist + current: nothing changes.
+	q.applyStatus(playback.Status{CurrentTrack: -1, Playlist: q.playlist, TotalTracks: len(q.playlist)})
+	if got := q.table.selectedRows(); len(got) != 1 {
+		t.Errorf("selection after an unchanged poll = %v, want it preserved", got)
+	}
+
+	// Only the current track moved (the common case while playing): the
+	// indicator refreshes, the selection stays.
+	q.applyStatus(playback.Status{CurrentTrack: 2, Playlist: q.playlist, TotalTracks: len(q.playlist)})
+	if q.current != 2 {
+		t.Errorf("current = %d, want 2", q.current)
+	}
+	if got := q.table.selectedRows(); len(got) != 1 {
+		t.Errorf("selection after a current-only poll = %v, want it preserved", got)
+	}
+
+	// A real queue change invalidates row identities and clears the selection.
+	changed := append(append([]string{}, q.playlist...), "c1")
+	q.applyStatus(playback.Status{CurrentTrack: 2, Playlist: changed, TotalTracks: len(changed)})
+	if got := q.table.selectedRows(); len(got) != 0 {
+		t.Errorf("selection after a queue change = %v, want cleared", got)
+	}
+}
+
+// The double-tap bounds check must use the display row count, not the track
+// count: grouped headers inflate the former, and every row after len(tracks)
+// used to be silently ignored.
+func TestGroupedTableDoubleTapLastRow(t *testing.T) {
+	q := groupedQueuePage(t)
+	backend := q.sess().Backend.(*scriptBackend)
+	last := len(q.table.rows) - 1 // b2, playlist index 3
+	q.table.table.OnRowDoubleTapped(last)
+	waitForCond(t, "goto for the last display row", func() bool { return backend.gotoCount() == 1 })
+	if backend.gotos[0] != 3 {
+		t.Errorf("goto = %d, want 3", backend.gotos[0])
+	}
+}
+
+// Locking the album page disables queue reordering without disabling
+// selection or playback.
+func TestQueueEditingLock(t *testing.T) {
+	q := groupedQueuePage(t)
+	q.setEditingLocked(true)
+	if q.table.table.GetFlexTable().DragEnabled {
+		t.Error("table drag still enabled while the album page is open")
+	}
+	q.onDragStart(1)
+	if q.dragging {
+		t.Error("drag started while editing was locked")
+	}
+	q.setEditingLocked(false)
+	if !q.table.table.GetFlexTable().DragEnabled {
+		t.Error("table drag not re-enabled after leaving the album page")
 	}
 }
 

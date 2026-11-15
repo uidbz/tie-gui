@@ -3,21 +3,21 @@ package ui
 import (
 	"errors"
 	"image"
+	"slices"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/config"
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/data"
 )
 
-// openAlbum loads an album's tracks off the UI goroutine, then shows the track
-// list. A search-result track tile opens its owning album (so the hit is
-// playable in context); standalone tracks keep their one-track listing.
-// Playback actions arrive in Phase 2.
+// openAlbum loads an album's metadata, release group and tracks off the UI
+// goroutine, then shows the album page. A search-result track tile opens its
+// owning album (so the hit is playable in context); standalone tracks keep
+// their one-track listing.
 func (b *browsePage) openAlbum(a data.Album) {
 	// Archive albums resolve via a blob download + member hashing that can
 	// take tens of seconds: only the newest open may swap the view, or a
@@ -33,18 +33,38 @@ func (b *browsePage) openAlbum(a data.Album) {
 		target = data.Album{UID: a.OwnerUID, Kind: kind, Title: a.AlbumTitle, Artist: a.Artist}
 	}
 	go func() {
-		tracks, err := b.sess().AlbumTracks(target)
+		view, err := b.sess().LoadAlbum(target, "")
 		if err != nil && target.UID != a.UID {
 			// The owner row was missing or of an unexpected kind: fall back to
 			// the hit itself rather than failing the open.
 			target = a
-			tracks, err = b.sess().AlbumTracks(a)
+			view, err = b.sess().LoadAlbum(a, "")
 		}
 		fyne.Do(func() {
 			if gen != b.albumGen {
 				return
 			}
-			b.showAlbumView(target, tracks, err)
+			b.showAlbumView(view, err)
+		})
+	}()
+}
+
+// openAlbumRelease switches the open album to another release of its group.
+// The same generation guard as openAlbum keeps a slow archive release from
+// replacing a view the user has already moved on from.
+func (b *browsePage) openAlbumRelease(rel data.Album) {
+	if rel.UID == "" || (b.album.UID != "" && rel.UID == b.album.UID) {
+		return
+	}
+	b.albumGen++
+	gen := b.albumGen
+	go func() {
+		view, err := b.sess().LoadAlbum(rel, rel.UID)
+		fyne.Do(func() {
+			if gen != b.albumGen {
+				return
+			}
+			b.showAlbumView(view, err)
 		})
 	}()
 }
@@ -57,9 +77,7 @@ func (b *browsePage) openAlbum(a data.Album) {
 // reloading every tile; only a wall whose contents were swapped behind its
 // back (wallStale) is re-rendered.
 func (b *browsePage) showBrowse() {
-	b.albumOpen = false
-	b.albumTable = nil
-	b.albumPlaying = nil
+	b.clearAlbumState()
 	if b.feed == feedHome {
 		b.showHomeView()
 		return
@@ -73,111 +91,112 @@ func (b *browsePage) showBrowse() {
 	b.win.SetContent(b.viewer.Content)
 }
 
+// clearAlbumState leaves the album view: it forgets the open album's widgets
+// and releases the playlist reorder lock. Called whenever a wall feed or
+// another full-screen view replaces the album page.
+func (b *browsePage) clearAlbumState() {
+	b.albumOpen = false
+	b.albumTable = nil
+	b.albumPlaying = nil
+	b.albumTracks = nil
+	b.albumReleases = nil
+	b.albumGroupUID = ""
+	b.releaseSelect = nil
+	b.releaseByLabel = nil
+	b.lockQueueEditing(false)
+}
+
 // showAlbumView replaces the page content with an album header and track list.
-func (b *browsePage) showAlbumView(a data.Album, tracks []data.Track, err error) {
+func (b *browsePage) showAlbumView(view data.AlbumView, err error) {
+	a := view.Album
 	b.album = a
 	b.albumOpen = true
-	back := widget.NewButtonWithIcon("Albums", theme.NavigateBackIcon(), b.showBrowse)
+	b.albumTracks = view.Tracks
+	b.albumReleases = view.Releases
+	b.albumGroupUID = view.GroupUID
+	b.releaseSelect = nil
+	b.releaseByLabel = nil
+	// Reordering the playlist beside an open album was an easy accidental
+	// gesture; the album page owns the playback context and locks it.
+	b.lockQueueEditing(true)
 
-	playBtn := widget.NewButtonWithIcon("Play album", theme.MediaPlayIcon(), func() {
-		b.playAlbumAndShow(tracks)
+	header := b.buildAlbumHeader(view, err)
+	body, table := b.buildTrackTable(view.Tracks, err, func(t data.Track) {
+		// Use the untouched natural-order slice, not the table's sortable copy.
+		b.playAlbumTrack(b.albumTracks, t)
 	})
-	playBtn.Importance = widget.HighImportance
-	queueBtn := widget.NewButtonWithIcon("Add to playlist", theme.ContentAddIcon(), func() {
-		b.enqueueAndShow(tracks)
-	})
-	if err != nil || len(tracks) == 0 {
-		playBtn.Disable()
-		queueBtn.Disable()
-	}
-
-	titleText := a.Display()
-	if a.Kind == data.AlbumTrack && len(tracks) > 1 {
-		// The image of a cue-described rip opens as the sheet's album, not as
-		// a one-file title.
-		if album := commonAlbum(tracks); album != "" {
-			titleText = album
-		}
-	}
-	title := widget.NewLabelWithStyle(titleText, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	// Album dirs carry no artist/year triple; fall back to the tracks' shared
-	// artist so the header is useful.
-	artist := a.Artist
-	if artist == "" {
-		artist = commonArtist(tracks)
-	}
-	subtitleText := artist
-	if a.Year != "" {
-		if subtitleText != "" {
-			subtitleText += " · " + a.Year
-		} else {
-			subtitleText = a.Year
-		}
-	}
-	subtitle := widget.NewLabel(subtitleText)
-
-	// "Now playing" chip: shown while one of this album's tracks plays,
-	// naming it; a tap reveals the playing row (and on a phone opens Now
-	// Playing, where the seek slider lives).
-	nowChip := widget.NewButtonWithIcon("", theme.MediaPlayIcon(), func() {
-		if b.onNowPlayingChip != nil {
-			b.onNowPlayingChip()
-		}
-	})
-	nowChip.Importance = widget.LowImportance
-	nowChip.Alignment = widget.ButtonAlignLeading
-	nowChip.Hide()
-	b.albumPlaying = nowChip
-
-	header := container.NewVBox(
-		container.NewHBox(back),
-		title,
-		subtitle,
-		container.NewHBox(playBtn, queueBtn),
-		nowChip,
-		widget.NewSeparator(),
-	)
-
-	var body fyne.CanvasObject
-	var table *trackTable
-	if err != nil {
-		body = widget.NewLabel("Error loading tracks: " + err.Error())
-	} else if len(tracks) == 0 {
-		body = widget.NewLabel("No tracks found.")
-	} else {
-		// The compact layout ignores the persisted column set: it is a desktop
-		// choice that does not fit a phone, and there is no columns dialog here
-		// to change it with.
-		colKeys := b.sess().Cfg.AlbumColumns
-		opts := trackTableOpts{sortable: true, builtinColumnsButton: true}
-		if b.compact {
-			colKeys = nil
-			opts = trackTableOpts{sortable: true, defaultCols: compactAlbumColumns}
-		}
-		// The leading column marks the playing track, like the playlist's.
-		opts.indicator = func(row int) string {
-			if table != nil && row >= 0 && row < len(table.tracks) &&
-				b.playingHash != "" && table.tracks[row].Key() == b.playingHash {
-				return "▶"
-			}
-			return ""
-		}
-		table = newTrackTable(b.win, tracks, colKeys,
-			// Play from the displayed (possibly re-sorted) order, so a tap starts
-			// playback from that visible row onward.
-			func(i int) { b.playTracks(table.tracks, i) },
-			b.saveAlbumColumns,
-			opts,
-		)
-		body = table.object
-	}
-
 	b.albumTable = table
 	b.syncAlbumNowPlaying()
 	b.win.SetContent(container.NewBorder(header, nil, nil, nil, body))
 	if table != nil {
-		table.show() // size the Title column now that the canvas width is known
+		table.show()
 	}
+}
+
+// showTrackListView shows a flat track list (free-text search hits, history)
+// with its own minimal header. Row clicks replace the queue as before; this is
+// not an album, so it has no release picker or info panel.
+func (b *browsePage) showTrackListView(title string, tracks []data.Track, err error) {
+	b.album = data.Album{UID: "search:" + title, Kind: data.AlbumDir, Title: title}
+	b.albumOpen = true
+	b.albumTracks = tracks
+	b.albumReleases = nil
+	b.albumGroupUID = ""
+	b.releaseSelect = nil
+	b.releaseByLabel = nil
+	b.lockQueueEditing(false)
+
+	header := b.buildTrackListHeader(title, tracks, err)
+	var table *trackTable
+	body, table := b.buildTrackTable(tracks, err, func(t data.Track) {
+		for i := range table.tracks {
+			if table.tracks[i].Key() == t.Key() {
+				b.playTracks(table.tracks, i)
+				return
+			}
+		}
+	})
+	b.albumTable = table
+	b.syncAlbumNowPlaying()
+	b.win.SetContent(container.NewBorder(header, nil, nil, nil, body))
+	if table != nil {
+		table.show()
+	}
+}
+
+// buildTrackTable builds the shared indicator/sortable track table. onPlay
+// receives the track the user tapped, resolved against the displayed order.
+func (b *browsePage) buildTrackTable(tracks []data.Track, err error, onPlay func(data.Track)) (fyne.CanvasObject, *trackTable) {
+	if err != nil {
+		return widget.NewLabel("Error loading tracks: " + err.Error()), nil
+	}
+	if len(tracks) == 0 {
+		return widget.NewLabel("No tracks found."), nil
+	}
+	colKeys := b.sess().Cfg.AlbumColumns
+	opts := trackTableOpts{sortable: true, builtinColumnsButton: true}
+	if b.compact {
+		colKeys = nil
+		opts = trackTableOpts{sortable: true, defaultCols: compactAlbumColumns}
+	}
+	var table *trackTable
+	opts.indicator = func(row int) string {
+		if table != nil && row >= 0 && row < len(table.tracks) &&
+			b.playingHash != "" && table.tracks[row].Key() == b.playingHash {
+			return "▶"
+		}
+		return ""
+	}
+	table = newTrackTable(b.win, slices.Clone(tracks), colKeys,
+		func(i int) {
+			if i >= 0 && i < len(table.tracks) {
+				onPlay(table.tracks[i])
+			}
+		},
+		b.saveAlbumColumns,
+		opts,
+	)
+	return table.object, table
 }
 
 // playingRow is the display row of the playing track in the open album view,
@@ -296,6 +315,57 @@ func (b *browsePage) playTracks(tracks []data.Track, start int) bool {
 		}
 		if err := b.sess().Backend.PlayAlbum(urls); err != nil {
 			fyne.Do(func() { b.reportPlaybackError(err) })
+		}
+	}()
+	return true
+}
+
+// playAlbumTrack implements the album page's row click: the full release is
+// appended to the playlist (unless it is already there as one contiguous run)
+// and playback starts at the clicked track. The clicked track is matched by
+// Key, so a sorted table or a cue segment still lands on the right entry.
+func (b *browsePage) playAlbumTrack(natural []data.Track, clicked data.Track) bool {
+	urls, meta := b.streamable(natural)
+	if len(urls) == 0 {
+		b.reportPlaybackError(errors.New("no streamable tracks (is a filehost configured?)"))
+		return false
+	}
+	start := -1
+	for i, m := range meta {
+		if m.Key() == clicked.Key() {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		b.reportPlaybackError(errors.New("this track has no stream URL"))
+		return false
+	}
+
+	if b.queue != nil {
+		if base, ok := b.queue.albumRun(urls); ok {
+			b.queue.playRow(base + start)
+			return true
+		}
+	}
+	base := 0
+	if b.queue != nil {
+		base = len(b.queue.playlist)
+	}
+	b.transport.AppendQueue(urls, meta)
+	if b.queue != nil {
+		b.queue.noteEnqueued(urls)
+	}
+	go func() {
+		if b.queue != nil {
+			defer b.queue.endQueueMutation()
+		}
+		if err := b.sess().Backend.Enqueue(urls...); err != nil {
+			fyne.Do(func() { b.reportPlaybackError(err) })
+			return
+		}
+		if b.queue != nil {
+			fyne.Do(func() { b.queue.playRow(base + start) })
 		}
 	}()
 	return true

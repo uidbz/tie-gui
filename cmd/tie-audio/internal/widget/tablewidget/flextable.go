@@ -20,7 +20,24 @@ import (
 // implementing fyne.DoubleTappable, because that interface makes the driver
 // delay every single Tapped to disambiguate — regressing the album view's
 // instant single-tap-to-play.
-const doubleTapInterval = 300 * time.Millisecond
+//
+// The platform's own double-click interval is used (Fyne exposes it on the
+// driver), because a hard-coded 300 ms made a normal system double-click fail
+// on platforms where the setting is 400–500 ms. It is clamped so a pathological
+// setting cannot turn two deliberate clicks into a play command.
+func doubleTapInterval() time.Duration {
+	const fallback = 300 * time.Millisecond
+	d := fallback
+	if app := fyne.CurrentApp(); app != nil {
+		if delay := app.Driver().DoubleTapDelay(); delay > d {
+			d = delay
+		}
+	}
+	if d > 700*time.Millisecond {
+		d = 700 * time.Millisecond
+	}
+	return d
+}
 
 // currentKeyModifiers returns the keyboard modifiers held right now, or 0 on a
 // driver without a keyboard (mobile). Used to give taps standard shift/ctrl
@@ -95,6 +112,11 @@ type FlexTable struct {
 	// or double-tapped. Non-selectable rows (e.g. the queue's album header
 	// rows) ignore taps and drags entirely. Nil means every row is.
 	RowSelectable func(row int) bool
+	// DragEnabled reports whether row drag gestures are accepted. The queue
+	// disables it while an album page is open, so a stray drag cannot reorder
+	// the playlist. Selection and taps are unaffected. Zero value is false, so
+	// NewFlexTable sets it true explicitly.
+	DragEnabled   bool
 	dragging      bool
 	dragStartRow  int
 	dragStartPos  fyne.Position
@@ -152,6 +174,7 @@ func NewFlexTable(data *TableData, onClick func(row int)) *FlexTable {
 	table := &FlexTable{
 		OnClick:        onClick,
 		SelectColumn:   -1,
+		DragEnabled:    true,
 		selectedRows:   map[int]bool{},
 		selAnchor:      -1,
 		lastTapRow:     -1,
@@ -262,6 +285,9 @@ func (t *FlexTable) SetData(data *TableData) {
 	// stale anchor), so a data swap starts with a clean slate.
 	t.selectedRows = map[int]bool{}
 	t.selAnchor = -1
+	// The row under the pointer may mean something else now; do not pair a
+	// tap before the swap with one after it as a double-tap.
+	t.lastTapRow = -1
 	t.table.CreateHeader = func() fyne.CanvasObject {
 		return NewHeader("", t.headerBgColor, t)
 	}
@@ -457,7 +483,7 @@ func (t *FlexTable) cellTapped(row, col int) {
 	}
 	if t.OnDoubleTap != nil {
 		now := time.Now()
-		if t.lastTapRow == row && now.Sub(t.lastTapTime) < doubleTapInterval {
+		if t.lastTapRow == row && now.Sub(t.lastTapTime) < doubleTapInterval() {
 			t.lastTapRow = -1
 			t.OnDoubleTap(row)
 			return
@@ -527,7 +553,7 @@ func (t *FlexTable) rowSecondary(row int, obj fyne.CanvasObject) {
 // dragStartRow captures the row the drag was grabbed from. Rows RowSelectable
 // rejects cannot be grabbed.
 func (t *FlexTable) dragStart(row int, cell fyne.CanvasObject, startPos fyne.Position, rowHeight float32) {
-	if t.dragging {
+	if t.dragging || !t.DragEnabled {
 		return
 	}
 	if t.RowSelectable != nil && !t.RowSelectable(row) {
@@ -581,6 +607,9 @@ func roundHalf(f float32) float32 {
 // ghost) and, for a reorder drag, positions the insertion-line bar at the live
 // drop boundary — the same gap the release will commit to.
 func (t *FlexTable) dragMove(pos fyne.Position) {
+	if !t.dragging {
+		return
+	}
 	t.dragPos = pos
 	if t.OnDragMove != nil {
 		t.OnDragMove(pos)
@@ -671,6 +700,18 @@ func (t *FlexTable) SelectedRows() []int {
 	}
 	sort.Ints(rows)
 	return rows
+}
+
+// SelectRow programmatically selects one display row (replacing the current
+// selection) and refreshes. It matches a plain tap's selection semantics and is
+// used by callers that restore a selection after a data rebuild, and by tests.
+func (t *FlexTable) SelectRow(row int) {
+	if row < 0 || t.data == nil || row >= t.data.RowCount() {
+		return
+	}
+	t.selectedRows = map[int]bool{row: true}
+	t.selAnchor = row
+	t.Refresh()
 }
 
 // ClearSelection deselects all rows and refreshes.
