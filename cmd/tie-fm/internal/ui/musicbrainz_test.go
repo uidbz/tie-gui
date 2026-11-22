@@ -130,7 +130,7 @@ func TestApplyReleaseToGroupTagsOnly(t *testing.T) {
 
 func TestAlbumPlanSummaryTagsOnly(t *testing.T) {
 	plan := []client.AlbumGroup{{SourceDir: "/a", Size: 1024}}
-	matches := map[string]*musicbrainz.Release{"/a": {Title: "x"}}
+	matches := map[string]*musicbrainz.Release{albumGroupKey(plan[0]): {Title: "x"}}
 
 	full := albumPlanSummary(plan, []bool{true}, matches, false)
 	if strings.Contains(full, "tags only") {

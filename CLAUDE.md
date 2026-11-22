@@ -613,14 +613,22 @@ stamps and edits them:
   client-side). The Properties dialog shows a "Dir type" row
   (`StatInfo.DirTypes`, filled from `client.GetDirType` — `Stat`'s own
   TieType collapses multi-valued tie-types and never surfaces labels).
-- **Import as albums…** (local directory context menu,
+- **Import as albums…** (local entry context menu,
   `ui/albumimport.go`; full user docs: `docs/TIE-FM-ALBUM-IMPORT.md`)
   bulk-imports a local library as albums — every selected local directory
-  when the right-clicked row is part of a multi-selection (`menuSet`; the
-  drag-drop menu offers it when the drag holds only local directories),
-  filtered by `albumImportRoots` (drops non-dirs, duplicates, and dirs nested
-  in another selected one) and scanned one root at a time into one combined
-  plan (per-root scan errors reported, other roots' albums kept): a form picks the dir-type
+  or file when the right-clicked row is part of a multi-selection
+  (`menuSet`; the drag-drop menu offers it when the drag holds only local
+  entries), filtered by `albumImportSources` (drops non-local entries,
+  duplicates, dirs nested in another selected one, and files covered by a
+  selected directory) and scanned one source at a time into one combined
+  plan (per-source scan errors reported, other sources' albums kept): a
+  directory goes through `client.PlanAlbumImport`, a selected file through
+  `planAlbumFile` (`ui/albumfiles.go`) — the file-root plan is converted to
+  an explicit one-file import, an album-less track is named after its title
+  (or file name) and gets its own `<source>/<release>` folder when the
+  template cannot render, and files sharing an album identity/destination
+  merge into one album row (`mergeStandaloneGroups`). A form picks the
+  dir-type
   (built-ins + custom, default `audio-dir` — it selects the label stamped on
   each album root), a **destination template**, and optional
   **tags** (a `tagselection.NewTagChipSelection` picker seeded from
@@ -665,7 +673,10 @@ stamps and edits them:
   `DirLabel` onto the album root
   (`Op.AlbumArtist`/`AlbumTitle`/`AlbumYear`). Archive groups tag only the
   blob — the destination directory stays unlabeled, untagged and without
-  aggregates.
+  aggregates. MusicBrainz matches are keyed by `albumGroupKey` (source dir +
+  explicit file list), because one directory can produce several groups
+  (tag-split albums, standalone tracks) and `SourceDir` alone would make them
+  share a match.
 
 ---
 

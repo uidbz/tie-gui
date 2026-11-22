@@ -24,20 +24,20 @@ import (
 )
 
 // importAsAlbums starts a bulk album import of one or more local directories
-// into tie: each directory is scanned and clustered into albums
-// (client.PlanAlbumImport), the user reviews the combined plan (destinations,
-// track counts, warnings), and the confirmed groups import through the ops
-// engine, each landing at its rendered destination verbatim
-// (Operations.ImportAlbum).
+// and/or files into tie: each source is scanned and clustered into albums
+// (client.PlanAlbumImport for directories, planAlbumFile for single tracks),
+// the user reviews the combined plan (destinations, track counts, warnings),
+// and the confirmed groups import through the ops engine, each landing at its
+// rendered destination verbatim (Operations.ImportAlbum).
 func (fm *FileManager) importAsAlbums(entries []fs.Entry) {
 	fm.markActive()
-	entries = albumImportRoots(entries)
+	entries = albumImportSources(entries)
 	if len(entries) == 0 {
 		return
 	}
 	title := "Import as albums: " + entries[0].Name
 	if len(entries) > 1 {
-		title = fmt.Sprintf("Import as albums: %d directories", len(entries))
+		title = fmt.Sprintf("Import as albums: %d items", len(entries))
 	}
 	backend := fm.registry.For("tie:/")
 	if _, ok := backend.(fs.Importer); !ok {
@@ -213,30 +213,39 @@ func (fm *FileManager) saveAlbumTemplate(tc *client.TieClient, dirType, tmpl str
 	}
 }
 
-// albumImportRoots filters entries down to the local directories an album
-// import can scan, dropping duplicates and directories nested inside another
-// selected one (their albums are already found by the outer scan, and would
-// otherwise be planned — and imported — twice).
-func albumImportRoots(entries []fs.Entry) []fs.Entry {
-	root := func(e fs.Entry) string {
+// albumImportSources filters entries down to the local directories and files
+// an album import can plan, dropping duplicates and anything nested inside a
+// selected directory (its albums are already found by the outer scan, and
+// would otherwise be planned — and imported — twice). A selected file inside
+// a selected directory is covered the same way. Album import also accepts
+// single files: a bare track imports as a standalone release.
+func albumImportSources(entries []fs.Entry) []fs.Entry {
+	clean := func(e fs.Entry) string {
 		return filepath.Clean(strings.TrimPrefix(e.Path, "file:"))
 	}
-	var dirs []fs.Entry
+	var local []fs.Entry
+	seen := map[string]bool{}
 	for _, e := range entries {
-		if e.IsDir && fs.IsLocal(e.Path) {
-			dirs = append(dirs, e)
+		if !fs.IsLocal(e.Path) {
+			continue
 		}
+		p := clean(e)
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		local = append(local, e)
 	}
 	var out []fs.Entry
-	for i, e := range dirs {
-		p := root(e)
+	for i, e := range local {
+		p := clean(e)
 		covered := false
-		for j, o := range dirs {
-			if i == j {
+		for j, o := range local {
+			if i == j || !o.IsDir {
 				continue
 			}
-			op := root(o)
-			if (op == p && j < i) || strings.HasPrefix(p, op+string(filepath.Separator)) {
+			op := clean(o)
+			if op != p && strings.HasPrefix(p, op+string(filepath.Separator)) {
 				covered = true
 				break
 			}
@@ -250,34 +259,38 @@ func albumImportRoots(entries []fs.Entry) []fs.Entry {
 
 // scanAlbumPlan runs the album planner off the UI goroutine — probing a large
 // or network-mounted library can take minutes, so progress is shown. Each
-// selected directory is scanned in turn and the groups are concatenated into
-// one plan; a directory that fails to scan is reported without discarding
-// the others' albums. The finished plan (or the scan errors) returns to the
-// UI goroutine via fyne.Do. template overrides the tie config's ImportDest
-// entry for dirType (an empty string falls back to the config, then to
-// source-path placement). tagsOnly keeps MusicBrainz matches informational:
-// they never rewrite the album identity/destination and only their
-// genres/community tags are applied after import.
+// selected directory is scanned in turn (client.PlanAlbumImport) and each
+// selected file is planned as a standalone release (planAlbumFile); the groups
+// are concatenated into one plan. A source that fails to scan is reported
+// without discarding the others' albums. The finished plan (or the scan
+// errors) returns to the UI goroutine via fyne.Do. template overrides the tie
+// config's ImportDest entry for dirType (an empty string falls back to the
+// config, then to source-path placement). tagsOnly keeps MusicBrainz matches
+// informational: they never rewrite the album identity/destination and only
+// their genres/community tags are applied after import.
 func (fm *FileManager) scanAlbumPlan(entries []fs.Entry, cfg client.Config, dirType, template string, tags []string, matchMB, tagsOnly, coverArt bool) {
-	roots := make([]string, len(entries))
-	for i, e := range entries {
-		roots[i] = strings.TrimPrefix(e.Path, "file:")
+	sources := append([]fs.Entry(nil), entries...)
+	names := make([]string, len(sources))
+	for i, e := range sources {
+		names[i] = strings.TrimPrefix(e.Path, "file:")
 	}
-	status := widget.NewLabel("Scanning " + roots[0] + " …")
+	status := widget.NewLabel("Scanning " + names[0] + " …")
 	bar := widget.NewProgressBarInfinite()
 	scan := dialog.NewCustomWithoutButtons("Import as albums",
 		container.NewVBox(status, bar), fm.win)
 	scan.Show()
 	go func() {
 		var plan []client.AlbumGroup
+		var filePlan []client.AlbumGroup
 		var errs []string
-		for i, root := range roots {
-			prefix := root
-			if len(roots) > 1 {
-				prefix = fmt.Sprintf("(%d/%d) %s", i+1, len(roots), root)
+		for i, source := range sources {
+			name := names[i]
+			prefix := name
+			if len(sources) > 1 {
+				prefix = fmt.Sprintf("(%d/%d) %s", i+1, len(sources), name)
 			}
 			fyne.Do(func() { status.SetText("Scanning " + prefix + " …") })
-			groups, err := client.PlanAlbumImport(cfg, root, client.AlbumPlanOptions{
+			opts := client.AlbumPlanOptions{
 				DirType:  dirType,
 				Template: template,
 				ScanProgress: func(scanned, total int) {
@@ -285,13 +298,27 @@ func (fm *FileManager) scanAlbumPlan(entries []fs.Entry, cfg client.Config, dirT
 						status.SetText(fmt.Sprintf("Scanning %s — %d / %d files probed", prefix, scanned, total))
 					})
 				},
-			})
+			}
+			var groups []client.AlbumGroup
+			var err error
+			if source.IsDir {
+				groups, err = client.PlanAlbumImport(cfg, name, opts)
+			} else {
+				groups, err = planAlbumFile(cfg, name, opts)
+			}
 			if err != nil {
-				errs = append(errs, fmt.Sprintf("%s: %v", root, err))
+				errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 				continue
 			}
-			plan = append(plan, groups...)
+			if source.IsDir {
+				plan = append(plan, groups...)
+			} else {
+				filePlan = append(filePlan, groups...)
+			}
 		}
+		// Selected files sharing an album identity (and destination) are one
+		// album, however many files were picked.
+		plan = append(plan, mergeStandaloneGroups(filePlan)...)
 		var matches map[string]*musicbrainz.Release
 		if matchMB && len(plan) > 0 {
 			fyne.Do(func() { status.SetText("Matching albums on MusicBrainz…") })
@@ -306,9 +333,9 @@ func (fm *FileManager) scanAlbumPlan(entries []fs.Entry, cfg client.Config, dirT
 				dialog.ShowError(errors.New(strings.Join(errs, "\n")), fm.win)
 			}
 			if len(plan) == 0 {
-				if len(errs) < len(roots) {
+				if len(errs) < len(sources) {
 					dialog.ShowInformation("Import as albums",
-						"No audio files or audio archives found in\n"+strings.Join(roots, "\n"), fm.win)
+						"No audio files or audio archives found in\n"+strings.Join(names, "\n"), fm.win)
 				}
 				return
 			}
@@ -367,8 +394,9 @@ func (fm *FileManager) showAlbumPlan(plan []client.AlbumGroup, dirType string, t
 
 			idx := i
 			g := plan[i]
+			key := albumGroupKey(g)
 			title.SetText(albumTitle(g))
-			detail.SetText(albumDetail(g, matches[g.SourceDir]))
+			detail.SetText(albumDetail(g, matches[key]))
 			check.OnChanged = func(on bool) {
 				selected[idx] = on
 				summary.SetText(albumPlanSummary(plan, selected, matches, tagsOnly))
@@ -390,8 +418,8 @@ func (fm *FileManager) showAlbumPlan(plan []client.AlbumGroup, dirType string, t
 					Year:       g.Year,
 					TrackCount: g.Tracks,
 				}
-				fm.showReleasePicker(q, matches[g.SourceDir], func(rel *musicbrainz.Release) {
-					matches[g.SourceDir] = rel
+				fm.showReleasePicker(q, matches[key], func(rel *musicbrainz.Release) {
+					matches[key] = rel
 					applyReleaseToGroup(g, rel, template, tagsOnly)
 					selected[idx] = g.Dest != ""
 					list.Refresh()
@@ -414,8 +442,9 @@ func (fm *FileManager) showAlbumPlan(plan []client.AlbumGroup, dirType string, t
 		groups := selectedGroups(plan, selected)
 		picked := map[string]*musicbrainz.Release{}
 		for _, g := range groups {
-			if rel := matches[g.SourceDir]; rel != nil {
-				picked[g.SourceDir] = rel
+			key := albumGroupKey(g)
+			if rel := matches[key]; rel != nil {
+				picked[key] = rel
 			}
 		}
 		fm.runAlbumImport(groups, dirType, tags, picked, coverArt, tagsOnly)
@@ -433,9 +462,17 @@ func selectedGroups(plan []client.AlbumGroup, selected []bool) []client.AlbumGro
 	return groups
 }
 
+// albumGroupKey identifies one planned group across MusicBrainz matching,
+// which rewrites the group's identity and destination. SourceDir alone is not
+// unique — a directory may split into several groups, and several standalone
+// tracks can share a folder — so the explicit file list distinguishes them.
+func albumGroupKey(g client.AlbumGroup) string {
+	return g.SourceDir + "\x00" + strings.Join(g.Files, "\x00")
+}
+
 // matchAlbumPlan searches MusicBrainz for every planned album, applies the best
 // match to the group (artist/album/year and destination) unless tagsOnly, and
-// returns the chosen releases keyed by SourceDir.
+// returns the chosen releases keyed by albumGroupKey.
 func (fm *FileManager) matchAlbumPlan(plan []client.AlbumGroup, template string, tagsOnly bool, status func(string)) map[string]*musicbrainz.Release {
 	out := map[string]*musicbrainz.Release{}
 	p, err := openMusicBrainz(fm.cfg.MusicBrainz)
@@ -472,7 +509,7 @@ func (fm *FileManager) matchAlbumPlan(plan []client.AlbumGroup, template string,
 		if len(rels) > 0 && rels[0].Score >= 0.55 {
 			rel := rels[0]
 			applyReleaseToGroup(g, &rel, template, tagsOnly)
-			out[g.SourceDir] = &rel
+			out[albumGroupKey(*g)] = &rel
 		}
 	}
 	status(fmt.Sprintf("MusicBrainz: matched %d of %d albums", len(out), len(plan)))
@@ -605,7 +642,7 @@ func (fm *FileManager) afterAlbumImports(groups []client.AlbumGroup, matches map
 	go func() {
 		var provider musicbrainz.Provider
 		for _, g := range groups {
-			rel := matches[g.SourceDir]
+			rel := matches[albumGroupKey(g)]
 			if rel == nil {
 				continue
 			}
@@ -685,7 +722,11 @@ func albumDetail(g client.AlbumGroup, rel *musicbrainz.Release) string {
 	if dest == "" {
 		dest = "(no destination)"
 	}
-	d := fmt.Sprintf("→ %s · %d tracks · %s", dest, g.Tracks, humanizeBytes(g.Size))
+	tracks := fmt.Sprintf("%d tracks", g.Tracks)
+	if g.Tracks == 1 {
+		tracks = "1 track"
+	}
+	d := fmt.Sprintf("→ %s · %s · %s", dest, tracks, humanizeBytes(g.Size))
 	if rel != nil {
 		d += " · MB: " + musicBrainzNoticeText(rel)
 	}
@@ -703,7 +744,7 @@ func albumPlanSummary(plan []client.AlbumGroup, selected []bool, matches map[str
 		if selected[i] {
 			n++
 			size += g.Size
-			if matches[g.SourceDir] != nil {
+			if matches[albumGroupKey(g)] != nil {
 				matched++
 			}
 		}

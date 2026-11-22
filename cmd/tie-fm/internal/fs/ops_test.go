@@ -846,6 +846,47 @@ func TestImportAlbumFileList(t *testing.T) {
 	}
 }
 
+func TestImportAlbumStandaloneFile(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "loose")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(srcDir, "single.flac")
+	if err := os.WriteFile(src, []byte("data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeImportFS{}
+	ops := NewOperations(NewRegistry(nil, fake))
+	// A selected track plans as a one-file explicit group: just the track
+	// lands at the rendered release root, which carries the dir-type, tags and
+	// the album aggregates (not the whole containing directory).
+	g := client.AlbumGroup{
+		SourceDir: srcDir,
+		Files:     []string{src},
+		SubPaths:  map[string]string{src: "single.flac"},
+		Dest:      "/music/Artist/2024 - Single",
+		Artist:    "Artist",
+		Album:     "Single",
+		Year:      2024,
+		Size:      4,
+	}
+	op := ops.ImportAlbum(g, "audio-dir", []string{"favorite"}, nil)
+	waitDone(t, op)
+
+	if len(fake.imports) != 1 || fake.imports[0] != "tie:/music/Artist/2024 - Single|single.flac" {
+		t.Fatalf("imports = %v", fake.imports)
+	}
+	if len(fake.tags) != 1 || len(fake.tags[0]) != 1 || fake.tags[0][0] != "favorite" {
+		t.Fatalf("import tags = %v", fake.tags)
+	}
+	got := fake.labels["tie:/music/Artist/2024 - Single"]
+	if len(got) != 1 || got[0].Type != "audio-dir" || got[0].Album != "Single" || got[0].Artist != "Artist" || got[0].Year != "2024" {
+		t.Fatalf("album label = %+v", got)
+	}
+}
+
 func TestImportAlbumFileSubPaths(t *testing.T) {
 	dir := t.TempDir()
 	srcDir := filepath.Join(dir, "rip")

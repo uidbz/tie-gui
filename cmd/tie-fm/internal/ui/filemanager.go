@@ -1138,10 +1138,11 @@ func (fm *FileManager) contextMenuItems(e fs.Entry, row int) []*fyne.MenuItem {
 	if fm.other != nil {
 		items = append(items, fm.transferItems([]fs.Entry{e}, fm.other, fs.IsTie(e.Path))...)
 	}
-	// Bulk album import scans local directories and imports the discovered
-	// albums into tie at their rendered destinations. Right-clicking a row of
-	// a multi-selection imports every selected local directory.
-	if e.IsDir && fs.IsLocal(e.Path) {
+	// Bulk album import scans local directories and single files (standalone
+	// releases) and imports the discovered albums into tie at their rendered
+	// destinations. Right-clicking a row of a multi-selection imports every
+	// selected local entry.
+	if fs.IsLocal(e.Path) {
 		if _, ok := fm.registry.For("tie:/").(fs.Importer); ok {
 			set := fm.menuSet(e)
 			items = append(items, fyne.NewMenuItem("Import as albums…", func() { fm.importAsAlbums(set) }))
@@ -1597,18 +1598,19 @@ func (fm *FileManager) menuSet(e fs.Entry) []fs.Entry {
 }
 
 // dropMenuItems builds the drag-drop menu: the plain copy/move transfer items,
-// plus "Import as albums…" when the drag carries only local directories
-// (the bulk-scan flow, like the context menu's item).
+// plus "Import as albums…" when the drag carries only local entries (the
+// bulk-scan flow, like the context menu's item — directories and standalone
+// tracks alike).
 func (fm *FileManager) dropMenuItems(set []fs.Entry, target *FileManager) []*fyne.MenuItem {
 	items := fm.transferItems(set, target, fs.IsTie(set[0].Path))
-	allLocalDirs := true
+	allLocal := len(set) > 0
 	for _, e := range set {
-		if !e.IsDir || !fs.IsLocal(e.Path) {
-			allLocalDirs = false
+		if !fs.IsLocal(e.Path) {
+			allLocal = false
 			break
 		}
 	}
-	if allLocalDirs {
+	if allLocal {
 		set := append([]fs.Entry(nil), set...)
 		items = append(items, fyne.NewMenuItem("Import as albums…", func() { fm.importAsAlbums(set) }))
 	}

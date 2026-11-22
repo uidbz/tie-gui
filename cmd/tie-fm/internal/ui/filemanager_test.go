@@ -136,8 +136,8 @@ func TestTransferItemsWithinLocalHasNoDirTypes(t *testing.T) {
 }
 
 // TestContextMenuAlbumImportItem checks "Import as albums…" is offered on
-// local directories (where a bulk album scan can run) and nowhere else: not on
-// files, and not on tie entries.
+// local directories and local files (standalone releases) and nowhere else: not
+// on tie entries.
 func TestContextMenuAlbumImportItem(t *testing.T) {
 	reg := fs.NewRegistry(fs.NewLocalFS(), fs.NewTieFS(nil))
 	fm := &FileManager{ops: fs.NewOperations(reg), registry: reg}
@@ -157,8 +157,9 @@ func TestContextMenuAlbumImportItem(t *testing.T) {
 		want  bool
 	}{
 		{"local dir", fs.Entry{Name: "music", Path: "/tmp/music", IsDir: true}, true},
-		{"local file", fs.Entry{Name: "song.flac", Path: "/tmp/song.flac"}, false},
+		{"local file", fs.Entry{Name: "song.flac", Path: "/tmp/song.flac"}, true},
 		{"tie dir", fs.Entry{Name: "music", Path: "tie:/music", IsDir: true, Hash: "uid"}, false},
+		{"tie file", fs.Entry{Name: "song.flac", Path: "tie:/music/song.flac", Hash: "hash"}, false},
 	}
 	for _, c := range cases {
 		items := fm.contextMenuItems(c.entry, 0)
@@ -191,8 +192,8 @@ func TestSelectedGroupsAlbumImport(t *testing.T) {
 }
 
 // TestDropMenuOffersAlbumImport checks the drag-drop menu carries the bulk
-// album import when a single local directory is dragged (like the context
-// menu's item), in addition to the plain transfer items.
+// album import when the drag is all local (directories and/or standalone
+// tracks), in addition to the plain transfer items.
 func TestDropMenuOffersAlbumImport(t *testing.T) {
 	reg := fs.NewRegistry(fs.NewLocalFS(), fs.NewTieFS(nil))
 	src := &FileManager{ops: fs.NewOperations(reg), registry: reg}
@@ -213,17 +214,30 @@ func TestDropMenuOffersAlbumImport(t *testing.T) {
 	if !hasItem(items, "Import as albums…") {
 		t.Errorf("drop menu = %v, want Import as albums…", items)
 	}
-	// A non-directory (alone or mixed in) keeps the menu transfer-only.
+	// A single local file is a standalone release and imports too.
 	set = []fs.Entry{{Name: "song.flac", Path: "/tmp/song.flac"}}
-	if hasItem(src.dropMenuItems(set, dst), "Import as albums…") {
-		t.Errorf("file drag unexpectedly offers Import as albums…")
+	if !hasItem(src.dropMenuItems(set, dst), "Import as albums…") {
+		t.Errorf("file drag should offer Import as albums…")
 	}
+	// Mixed local directories and files import together.
 	set = []fs.Entry{
 		{Name: "a", Path: "/tmp/a", IsDir: true},
 		{Name: "song.flac", Path: "/tmp/song.flac"},
 	}
+	if !hasItem(src.dropMenuItems(set, dst), "Import as albums…") {
+		t.Errorf("mixed local drag should offer Import as albums…")
+	}
+	// Tie entries and mixed local/tie drags stay transfer-only.
+	set = []fs.Entry{{Name: "tie.flac", Path: "tie:/music/tie.flac", Hash: "hash"}}
 	if hasItem(src.dropMenuItems(set, dst), "Import as albums…") {
-		t.Errorf("mixed drag unexpectedly offers Import as albums…")
+		t.Errorf("tie drag unexpectedly offers Import as albums…")
+	}
+	set = []fs.Entry{
+		{Name: "a", Path: "/tmp/a", IsDir: true},
+		{Name: "song.flac", Path: "tie:/music/song.flac", Hash: "hash"},
+	}
+	if hasItem(src.dropMenuItems(set, dst), "Import as albums…") {
+		t.Errorf("mixed local/tie drag unexpectedly offers Import as albums…")
 	}
 	// Several local directories import together.
 	set = []fs.Entry{
@@ -386,25 +400,29 @@ func TestDeletePromptText(t *testing.T) {
 	}
 }
 
-// TestAlbumImportRoots checks the multi-directory filter: non-local and
-// non-directory entries drop out, as do duplicates and nested directories.
-func TestAlbumImportRoots(t *testing.T) {
-	got := albumImportRoots([]fs.Entry{
+// TestAlbumImportSources checks the multi-source filter: non-local entries
+// drop out, as do duplicates, directories nested in another selected
+// directory, and files covered by a selected directory. Standalone local files
+// are kept.
+func TestAlbumImportSources(t *testing.T) {
+	got := albumImportSources([]fs.Entry{
 		{Name: "music", Path: "/tmp/music", IsDir: true},
 		{Name: "sub", Path: "/tmp/music/sub", IsDir: true},
 		{Name: "other", Path: "/tmp/other", IsDir: true},
 		{Name: "dup", Path: "/tmp/other", IsDir: true},
 		{Name: "musicx", Path: "/tmp/musicx", IsDir: true},
 		{Name: "song.flac", Path: "/tmp/song.flac"},
+		{Name: "single.flac", Path: "/tmp/singles/single.flac"},
+		{Name: "nested.flac", Path: "/tmp/music/nested.flac"},
 		{Name: "tie", Path: "tie:/music", IsDir: true},
 	})
 	var paths []string
 	for _, e := range got {
 		paths = append(paths, e.Path)
 	}
-	want := []string{"/tmp/music", "/tmp/other", "/tmp/musicx"}
+	want := []string{"/tmp/music", "/tmp/other", "/tmp/musicx", "/tmp/song.flac", "/tmp/singles/single.flac"}
 	if strings.Join(paths, ",") != strings.Join(want, ",") {
-		t.Errorf("albumImportRoots = %v, want %v", paths, want)
+		t.Errorf("albumImportSources = %v, want %v", paths, want)
 	}
 }
 

@@ -1,17 +1,21 @@
 # tie-fm: Import as albums
 
 Bulk-import a local music library into tie as labeled, well-placed albums.
-One pass scans a directory tree, clusters the audio files into albums, lets
-you review where every album will land, and imports the checked albums one
-by one with progress and per-album error reporting.
+One pass scans a directory tree (or plans selected tracks as standalone
+releases), clusters the audio files into albums, lets you review where every
+album will land, and imports the checked albums one by one with progress and
+per-album error reporting.
 
-Invoke it from a **local directory's context menu → "Import as albums…"**
+Invoke it from a **local entry's context menu → "Import as albums…"**
 (or the same item in the drag-drop menu). With several rows selected,
-right-clicking one of them imports **every selected local directory**: each
-is scanned in turn and their albums are reviewed together in one plan
-(non-directories are ignored, and a directory nested inside another selected
-one is skipped so its albums aren't planned twice). A directory that fails
-to scan is reported without discarding the others' albums.
+right-clicking one of them imports **every selected local directory and
+file**: directories are scanned in turn; files are planned as standalone
+releases (many digital singles have no album folder of their own). All
+discovered albums are reviewed together in one plan (tie entries are
+ignored, a directory nested inside another selected one is skipped so its
+albums aren't planned twice, and a selected file inside a selected directory
+is covered by that directory's scan). A source that fails to scan is
+reported without discarding the others' albums.
 The import always targets the tie virtual filesystem; the current pane
 location is ignored — destinations come from the template (below).
 
@@ -19,9 +23,10 @@ location is ignored — destinations come from the template (below).
 
 1. **Form** — pick the directory type, the destination template, and
    optional tags (details below).
-2. **Scan** — the planner walks the tree and probes every file (audio tags
-   are read over a single open per file, on a wide worker pool — network
-   mounts are slow but parallel). A progress dialog shows the probe count.
+2. **Scan** — the planner walks each directory tree and probes every file
+   (audio tags are read over a single open per file, on a wide worker pool —
+   network mounts are slow but parallel); each selected file is planned as a
+   one-file standalone release. A progress dialog shows the probe count.
 3. **Review** — one checkbox row per discovered album: title, rendered
    destination, track count, size, and warnings. Albums without a
    destination are fixed unchecked and cannot import. Nothing has uploaded
@@ -67,7 +72,11 @@ dropped, `.`/`..` are neutralized.
 **An album whose tags leave a referenced variable empty falls back** to its
 source path (whole-directory group) or `<common-dir>/<album>` (tag cluster),
 with a "template not applied" warning in the review dialog — it is never
-placed at a path with blank segments.
+placed at a path with blank segments. A **standalone track** (a selected
+file) with no album tag is named after its title (falling back to the file
+name) so `{album}` can render; without a usable template it gets its own
+`<source-dir>/<release>` folder rather than sharing the folder all the loose
+tracks live in. Each such track is its own release in the plan.
 
 Example — the layout this feature was built for:
 
@@ -113,7 +122,10 @@ The review dialog shows each album's root destination; disc routing happens
 below it. Grouping is tie-fm's fixed `auto` mode: one audio-bearing
 directory is one album, directories with conflicting album tags are split,
 and directories sharing one album identity (multi-disc sets, scattered
-rips) are merged.
+rips) are merged. Selected files follow the same identity rules: files
+carrying one album identity merge into a single album row (selecting an
+album's tracks instead of its folder), while tracks without an album tag
+stay independent standalone releases even when they share a folder.
 
 ## What gets written to tie
 
@@ -133,10 +145,16 @@ media apps can title and sort the album without listing it.
 - **Album zips** (audio archives) import as single blobs at their on-disk
   location, classified `audio-archive` by content. Templates and disc
   placement do not apply — their tags are not readable at scan time.
-- **Untagged albums** (no album/artist tags) cannot render a template and
-  stay at their source paths; multi-disc sets whose tracks lack album tags
-  cannot even merge — each disc directory becomes its own album. Tag first
-  (e.g. with MusicBrainz Picard), then import.
+- **Untagged albums** (directory groups with no album/artist tags) cannot
+  render a template and stay at their source paths; multi-disc sets whose
+  tracks lack album tags cannot even merge — each disc directory becomes its
+  own album. Tag first (e.g. with MusicBrainz Picard), then import. A selected
+  **standalone track** without an album tag is named after its title or file
+  name, so it can still render (and gets its own folder when the template
+  cannot).
+- **Selected files import only those files**: a standalone track's own cover
+  image in its folder is not picked up (the same limitation as merged groups
+  below). Select the folder instead when its cover art should ride along.
 - **Merged groups** (multi-disc sets and scattered rips unified by tags)
   import their audio files only — cover art in the source folders is left
   behind (a long-standing limitation; whole-tree albums keep theirs).
