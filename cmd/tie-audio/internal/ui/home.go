@@ -151,16 +151,27 @@ func (h *homeView) load() {
 				h.status.SetText("Could not load the home page: " + err.Error())
 				h.home = data.Home{}
 				h.render()
-				h.loadPending()
+				h.reloadIfStale()
 				return
 			}
 			h.home = home
 			h.built = time.Now()
 			h.status.SetText("")
 			h.render()
-			h.loadPending()
+			h.reloadIfStale()
 		})
 	}()
+}
+
+// reloadIfStale reruns the build when the page was invalidated while this one
+// was in flight (a play recorded during a slow, e.g. mobile, startup build).
+// Without it the pre-play result stays visible until the page is left and
+// shown again.
+func (h *homeView) reloadIfStale() {
+	if h.stale {
+		h.reloadPending = true
+	}
+	h.loadPending()
 }
 
 // loadPending reruns the build when a refresh was requested while this one was
@@ -197,6 +208,10 @@ func (h *homeView) render() {
 	}
 	h.shelves.Objects = objs
 	h.shelves.Refresh()
+	// The row set can change height when a shelf appears/disappears (a first
+	// play adds "Recently played"); the scroll must recompute its content so
+	// the live update is reachable without leaving and reopening the page.
+	h.scroll.Refresh()
 }
 
 func (h *homeView) shelfObject(s data.Shelf) fyne.CanvasObject {

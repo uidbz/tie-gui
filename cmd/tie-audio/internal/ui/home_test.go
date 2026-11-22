@@ -67,3 +67,36 @@ func TestHomeRefreshWhenIdleReloadsNow(t *testing.T) {
 		return builds.Load() == 2 && !h.loading && h.built.After(first)
 	})
 }
+
+// The startup Home build and the history recorder's first drain race: a play
+// recorded while the build is in flight marks the page stale, and the finished
+// (pre-play) result must not become final. Common on mobile, where the Home
+// page's several round trips outlast the local play log drain.
+func TestHomeInvalidatedDuringBuildReloads(t *testing.T) {
+	newTestApp(t)
+	h := newTestHomeView()
+	var builds atomic.Int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	h.buildFn = func() (data.Home, error) {
+		if builds.Add(1) == 1 {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		return data.Home{
+			Built:   time.Now(),
+			Shelves: []data.Shelf{{ID: "test", Title: "Test"}},
+		}, nil
+	}
+
+	h.load()
+	<-firstStarted
+	h.invalidate() // a play was recorded while the build ran
+	close(releaseFirst)
+	waitForCond(t, "home rebuilt after the mid-build invalidation", func() bool {
+		return builds.Load() == 2 && !h.loading && !h.stale
+	})
+	if len(h.home.Shelves) != 1 {
+		t.Fatalf("rebuilt home shelves = %d", len(h.home.Shelves))
+	}
+}

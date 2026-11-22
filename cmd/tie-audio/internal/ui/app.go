@@ -276,6 +276,14 @@ func (a *App) startHistory() {
 	a.hookPlayNotifier()
 	a.player.AddView(&historyKicker{kick: a.recorder.Kick})
 	a.recorder.Start()
+	// Playback continues while a phone is backgrounded, but the recorder may
+	// not get to drain until long after (its tick is 60 s and the kick debounce
+	// is 2 s). Drain at the lifecycle edges, and rebuild Home on return so
+	// plays logged while the UI was paused show up immediately.
+	fyne.CurrentApp().Lifecycle().SetOnEnteredForeground(func() {
+		a.drainHistory(a.platform != nil && a.platform.IsMobile())
+	})
+	fyne.CurrentApp().Lifecycle().SetOnExitedForeground(func() { a.drainHistory(false) })
 	// Convert pre-v0.6 playlists (fake parent edges) once per session.
 	go func() {
 		if n, err := a.live.Load().MigratePlaylists(); err != nil {
@@ -283,6 +291,31 @@ func (a *App) startHistory() {
 		} else if n > 0 {
 			log.Printf("tie-audio: migrated %d legacy playlists", n)
 		}
+	}()
+}
+
+// drainHistory drains the backend's play log now, outside the recorder's
+// timer/kick schedule. refreshHome asks for a Home rebuild after the drain
+// when it found nothing new (plays already recorded while the UI was paused);
+// a non-zero count already triggers the recorder's OnRecorded refresh.
+func (a *App) drainHistory(refreshHome bool) {
+	if a.recorder == nil {
+		return
+	}
+	go func() {
+		n, err := a.recorder.Drain()
+		if err != nil {
+			log.Printf("tie-audio: history: %v", err)
+		}
+		if !refreshHome || n > 0 {
+			return
+		}
+		fyne.Do(func() {
+			if a.browse != nil && a.browse.home != nil {
+				a.browse.home.invalidate()
+			}
+			a.refreshHomeIfVisible()
+		})
 	}()
 }
 

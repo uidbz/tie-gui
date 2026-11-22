@@ -148,6 +148,29 @@ func TestLocalQueueOps(t *testing.T) {
 	}
 }
 
+func TestLocalBackendHistoryThroughSerialized(t *testing.T) {
+	b := newTestBackend(t, &fakeSink{})
+	lb := b.(*localBackend)
+	want := pwplayer.PlayRecord{
+		URL: "http://fh/track", StartedAt: time.Now().Add(-time.Hour),
+		Listened: 200, Duration: 200,
+	}
+	if _, err := lb.plays.Append(want); err != nil {
+		t.Fatal(err)
+	}
+	hs, ok := Serialized(b).(HistorySource)
+	if !ok {
+		t.Fatal("local backend is not a HistorySource through Serialized")
+	}
+	h, err := hs.History(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Records) != 1 || h.Records[0].URL != want.URL || h.Records[0].Listened != want.Listened {
+		t.Fatalf("History = %+v, want the appended record", h)
+	}
+}
+
 func TestLocalPlayback(t *testing.T) {
 	// The fixture is 10 s of 44.1 kHz stereo: the engine's ring (created
 	// before the format is known, 44100x2x3 samples) holds exactly 3 s of

@@ -2102,7 +2102,11 @@ no play is ever recorded.
 `enableHistory` — tests switch it off) drains the log on start, every 60 s,
 when `historyKicker` (a transportView) sees the track change/stop, and when
 the local engine logs a play; and once more on window close (after the
-backend's Close, which flushes the open play). Each record is classified
+backend's Close, which flushes the open play). App lifecycle transitions
+(`SetOnEnteredForeground`/`SetOnExitedForeground`) drain directly too:
+Android keeps playing while the activity is backgrounded, and on a foreground
+return the visible Home page is rebuilt if the drain found nothing new. Each
+record is classified
 with `client.ClassifyPlay`, attributed to the album it was played from (the
 queue registry's `Track.AlbumUID`, else `Session.TrackAlbum`), appended to
 `history-spool.jsonl`, the per-backend cursor (`history-cursors.json`, keyed
@@ -2110,8 +2114,10 @@ queue registry's `Track.AlbumUID`, else `Session.TrackAlbum`), appended to
 advances, then the spool is flushed with `Tie.RecordPlays` and deleted only
 on success. Event ids derive from (source, seq), so re-delivery never double
 counts. `OnRecorded` invalidates the Home page and, when it is on screen,
-rebuilds it in place (`homeView.refresh`; a build already in flight re-runs
-when it lands), so the history shelves update without navigating away.
+rebuilds it in place (`homeView.refresh`; a build invalidated while in flight
+re-runs when it lands, and `render` refreshes the page's scroll container so a
+newly appearing shelf is reachable), so the history shelves update without
+navigating away.
 
 ## tie-audio Home page (`internal/data/home.go`, `internal/ui/home.go`)
 
