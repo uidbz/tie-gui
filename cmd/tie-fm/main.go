@@ -296,8 +296,6 @@ func main() {
 		container.NewStack(devSpacer, devicesList))
 	devicesBox.Hide()
 
-	leftPane := container.NewBorder(nil, devicesBox, nil, nil, sidebar)
-
 	// "Show hidden files" is a checkable menu item: dot-files (a leading ".")
 	// are hidden by default; the toggle persists to the config and reloads
 	// both panels.
@@ -377,9 +375,11 @@ func main() {
 		pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(menuBtn)
 		pop.ShowAtPosition(pos.Add(fyne.NewPos(0, menuBtn.Size().Height)))
 	}
-	topBar := container.NewHBox(menuBtn)
+	// The menu is the sidebar's header, level with the panes' tab strips: a
+	// full-width top row above the whole window only pushed the tabs down.
+	leftPane := container.NewBorder(menuBtn, devicesBox, nil, nil, sidebar)
 
-	content = container.NewBorder(topBar, opsPanel, leftPane, nil, twin)
+	content = container.NewBorder(nil, opsPanel, leftPane, nil, twin)
 
 	// Rebuild the devices list on hot-plug; hide the whole section when empty so
 	// it does not reserve space. Show()/Hide() only toggles the flag, so refresh
