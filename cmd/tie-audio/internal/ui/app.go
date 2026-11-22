@@ -269,6 +269,7 @@ func (a *App) startHistory() {
 				if a.browse.home != nil {
 					a.browse.home.invalidate()
 				}
+				a.refreshHomeIfVisible()
 			})
 		},
 	})
@@ -661,6 +662,18 @@ func (a *App) navAlbums() {
 		return
 	}
 	a.showBrowseView()
+}
+
+// refreshHomeIfVisible rebuilds the Home page when finished plays were just
+// recorded and the page is on screen, so its "Recently played" / "Jump back
+// in" shelves update without navigating away and back. A hidden page is only
+// invalidated; the next show rebuilds it.
+func (a *App) refreshHomeIfVisible() {
+	if a.view != viewBrowse || a.browse == nil || a.browse.home == nil ||
+		a.browse.albumOpen || a.browse.feed != feedHome {
+		return
+	}
+	a.browse.home.refresh()
 }
 
 // navHome is the nav bar's Home tab.

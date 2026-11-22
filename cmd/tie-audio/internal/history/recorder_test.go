@@ -151,6 +151,30 @@ func TestConvertCueSegment(t *testing.T) {
 	}
 }
 
+// The app always hands the recorder a Serialized backend (data.NewSession
+// wraps it for the transport). Pulling must work through that wrapper — the
+// regression that made "Recently played" never change had the type assertion
+// fail silently, so no play was ever recorded.
+func TestRecorderPullsThroughSerializedBackend(t *testing.T) {
+	be := &fakeBackend{source: "serialized-test", recs: []playback.PlayRecord{{
+		Seq: 1, URL: "http://fh/" + randHash(), StartedAt: time.Now(), Listened: 300, Duration: 300,
+	}}}
+	wrapped := playback.Serialized(be)
+	r := New(Options{
+		Dir:        t.TempDir(),
+		Session:    func() *data.Session { return nil },
+		Backend:    func() playback.PlaybackBackend { return wrapped },
+		BackendKey: func() string { return "fake" },
+		Track:      func(string) (data.Track, bool) { return data.Track{}, false },
+	})
+	if _, err := r.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	if len(be.asked) == 0 {
+		t.Fatal("recorder did not pull history through the Serialized wrapper")
+	}
+}
+
 func TestRecorderKeepsSpoolWhenTieIsDown(t *testing.T) {
 	cfg := tietest.Config()
 	cfg.TripleStoreURL = "http://127.0.0.1:1" // nothing listens

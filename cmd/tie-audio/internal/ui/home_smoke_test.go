@@ -73,6 +73,23 @@ func TestHomeLiveIntegration(t *testing.T) {
 	if got := a.currentTab(); got != tabHome {
 		t.Errorf("tab on Home = %v, want tabHome", got)
 	}
+	// The recorded plays surface in "Recently played tracks": both fixture
+	// tracks were just played and no earlier play is newer.
+	var recent *data.Shelf
+	for i := range a.browse.home.home.Shelves {
+		if a.browse.home.home.Shelves[i].ID == data.ShelfRecentTracks {
+			recent = &a.browse.home.home.Shelves[i]
+			break
+		}
+	}
+	if recent == nil || len(recent.Tracks) < 2 {
+		t.Fatalf("recently played shelf = %+v", recent)
+	}
+	played := map[string]bool{events[0].Subject: true, events[1].Subject: true}
+	if !played[recent.Tracks[0].Hash] || !played[recent.Tracks[1].Hash] {
+		t.Fatalf("recently played tracks = %q, %q; want %q, %q",
+			recent.Tracks[0].Hash, recent.Tracks[1].Hash, events[0].Subject, events[1].Subject)
+	}
 
 	if dir := os.TempDir(); dir != "" {
 		if f, err := os.Create(filepath.Join(dir, "tie-audio-home.png")); err == nil {

@@ -37,6 +37,15 @@ type serialized struct {
 	b  PlaybackBackend
 }
 
+// The optional backend interfaces must survive the wrapper: the history
+// recorder needs HistorySource, the local engine hook needs PlayNotifier, and
+// the UI/media bridge classify the backend via localMarker.
+var (
+	_ HistorySource = (*serialized)(nil)
+	_ PlayNotifier  = (*serialized)(nil)
+	_ localMarker   = (*serialized)(nil)
+)
+
 func (s *serialized) Enqueue(urls ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,6 +152,19 @@ func (s *serialized) SetPlayListener(fn func()) {
 	if n, ok := s.b.(PlayNotifier); ok {
 		n.SetPlayListener(fn)
 	}
+}
+
+// History forwards the wrapped backend's play log (see HistorySource), so the
+// history recorder keeps seeing finished plays through the wrapper — without
+// this, pull's type assertion fails and plays are silently never recorded.
+// The call is not serialized: it only reads the log (the local PlayLog locks
+// internally; the remote backend makes an HTTP request) and must not make
+// status polls and transport actions wait for it.
+func (s *serialized) History(since uint64) (History, error) {
+	if hs, ok := s.b.(HistorySource); ok {
+		return hs.History(since)
+	}
+	return History{}, ErrNoHistory
 }
 
 // Close closes the wrapped backend (it is an io.Closer in both concrete

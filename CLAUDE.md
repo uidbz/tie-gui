@@ -2080,7 +2080,12 @@ on the pwplay-server (`GET /history`, so plays made while tie-audio was
 closed are picked up) or, for the local backend, in
 `<config dir>/local-plays.jsonl` (`config.PlayLogPath`). Backends expose the
 log via the optional `playback.HistorySource` interface (fakes need not
-implement it); the local backend also implements `PlayNotifier`.
+implement it); the local backend also implements `PlayNotifier`. Every
+backend is wrapped by `playback.Serialized` (`data.NewSession`), so the
+wrapper must forward the optional interfaces the app asserts on —
+`HistorySource`, `PlayNotifier`, `localMarker`, `io.Closer`. A missing
+`HistorySource` forward is silent: `pull` treats the backend as log-less and
+no play is ever recorded.
 
 `history.Recorder` (started by `App.startHistory`, gated by
 `enableHistory` — tests switch it off) drains the log on start, every 60 s,
@@ -2093,7 +2098,9 @@ queue registry's `Track.AlbumUID`, else `Session.TrackAlbum`), appended to
 `local` / `pwplay:<url>`, holding source + seq; a new source re-reads from 0)
 advances, then the spool is flushed with `Tie.RecordPlays` and deleted only
 on success. Event ids derive from (source, seq), so re-delivery never double
-counts. `OnRecorded` invalidates the Home page.
+counts. `OnRecorded` invalidates the Home page and, when it is on screen,
+rebuilds it in place (`homeView.refresh`; a build already in flight re-runs
+when it lands), so the history shelves update without navigating away.
 
 ## tie-audio Home page (`internal/data/home.go`, `internal/ui/home.go`)
 

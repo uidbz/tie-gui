@@ -42,6 +42,11 @@ type homeView struct {
 	built   time.Time
 	stale   bool
 	loading bool
+	// reloadPending records a refresh requested while a build was in flight:
+	// new plays arrived before the in-flight (pre-play) result was rendered,
+	// so it is replaced as soon as it lands instead of leaving the page stale
+	// until the next visit.
+	reloadPending bool
 	// gen drops a build that finished after a newer one was requested (a
 	// collection switch while loading).
 	gen int
@@ -88,6 +93,7 @@ func (h *homeView) reset() {
 	h.built = time.Time{}
 	h.stale = true
 	h.loading = false
+	h.reloadPending = false
 	h.render()
 }
 
@@ -97,6 +103,17 @@ func (h *homeView) ensure() {
 	if h.stale || time.Since(h.built) > homeMaxAge {
 		h.load()
 	}
+}
+
+// refresh rebuilds the page in place because new plays were recorded while it
+// was on screen. A build already in flight is left to finish and then re-runs,
+// so its pre-play result never stays visible as the final state.
+func (h *homeView) refresh() {
+	if h.loading {
+		h.reloadPending = true
+		return
+	}
+	h.load()
 }
 
 // reload rebuilds the page now (the header's refresh button, pull-to-refresh
@@ -134,14 +151,26 @@ func (h *homeView) load() {
 				h.status.SetText("Could not load the home page: " + err.Error())
 				h.home = data.Home{}
 				h.render()
+				h.loadPending()
 				return
 			}
 			h.home = home
 			h.built = time.Now()
 			h.status.SetText("")
 			h.render()
+			h.loadPending()
 		})
 	}()
+}
+
+// loadPending reruns the build when a refresh was requested while this one was
+// in flight (new plays were recorded in the meantime).
+func (h *homeView) loadPending() {
+	if !h.reloadPending {
+		return
+	}
+	h.reloadPending = false
+	h.load()
 }
 
 // tileEdge is a Home tile's cover size.
