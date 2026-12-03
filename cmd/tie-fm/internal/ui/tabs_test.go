@@ -3,6 +3,7 @@ package ui
 import (
 	"testing"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 
 	"github.com/uidbz/tie-gui/cmd/tie-fm/internal/fs"
@@ -46,6 +47,52 @@ func TestActivateRowCtrlOpensNewTab(t *testing.T) {
 	fm.activateRow(0, true)
 	if opened != "/tmp/sub" {
 		t.Fatalf("Ctrl+click opened %q, want /tmp/sub", opened)
+	}
+}
+
+// TestTabbedPanePathChangeCallback checks the active-path notification fires
+// when a tab navigates and when the pane switches tabs; the terminal drawer
+// follows the active pane through it.
+func TestTabbedPanePathChangeCallback(t *testing.T) {
+	test.NewApp()
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	reg := fs.NewRegistry(fs.NewLocalFS(), fs.NewTieFS(nil))
+	tp := NewTabbedPane(dir1, reg, fs.NewOperations(reg), nil, nil)
+
+	var paths []string
+	tp.SetOnPathChanged(func(_ *TabbedPane, path string) { paths = append(paths, path) })
+
+	tp.NavigateTo(dir2)
+	tp.currentFM().waitReload()
+	if len(paths) == 0 || paths[len(paths)-1] != dir2 {
+		t.Fatalf("navigation paths = %v, want the final entry %q", paths, dir2)
+	}
+
+	paths = nil
+	tp.SelectAll() // no callback; selecting rows is not navigation
+	if len(paths) != 0 {
+		t.Fatalf("select-all triggered a path change: %v", paths)
+	}
+	tp.currentFM().waitReload()
+}
+
+// TestTabbedPaneKeyHandlerPropagates checks the F4 forwarder reaches the
+// current tab and tabs created later.
+func TestTabbedPaneKeyHandlerPropagates(t *testing.T) {
+	test.NewApp()
+	dir := t.TempDir()
+	reg := fs.NewRegistry(fs.NewLocalFS(), fs.NewTieFS(nil))
+	tp := NewTabbedPane(dir, reg, fs.NewOperations(reg), nil, nil)
+
+	tp.SetKeyHandler(func(ev *fyne.KeyEvent) bool { return ev.Name == fyne.KeyF4 })
+	if !tp.currentFM().keyPress(&fyne.KeyEvent{Name: fyne.KeyF4}) {
+		t.Fatal("existing tab did not receive the key handler")
+	}
+
+	tp.NewTabAt(dir)
+	if !tp.currentFM().keyPress(&fyne.KeyEvent{Name: fyne.KeyF4}) {
+		t.Fatal("new tab did not inherit the key handler")
 	}
 }
 

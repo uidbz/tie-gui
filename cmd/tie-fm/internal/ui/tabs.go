@@ -31,8 +31,10 @@ type TabbedPane struct {
 	active  bool
 	sibling *TabbedPane
 
-	onActivate func(*TabbedPane)
-	onBookmark func(path string)
+	onActivate    func(*TabbedPane)
+	onBookmark    func(path string)
+	onKey         func(*fyne.KeyEvent) bool
+	onPathChanged func(*TabbedPane, string)
 
 	tabButtons *fyne.Container
 	tabScroll  *container.Scroll
@@ -69,6 +71,28 @@ func (tp *TabbedPane) SetOnActive(fn func(*TabbedPane)) { tp.onActivate = fn }
 
 // SetBookmarkHandler registers the handler used by every tab's bookmark button.
 func (tp *TabbedPane) SetBookmarkHandler(fn func(path string)) { tp.onBookmark = fn }
+
+// SetKeyHandler installs the window-level key hook for the current and future
+// tabs (the pane's table, filter and entries forward focused key events).
+func (tp *TabbedPane) SetKeyHandler(fn func(*fyne.KeyEvent) bool) {
+	tp.onKey = fn
+	for _, fm := range tp.tabs {
+		fm.SetKeyHandler(fn)
+	}
+}
+
+// SetOnPathChanged registers the callback fired when the active tab navigates
+// or the pane switches tabs, with the pane's new path.
+func (tp *TabbedPane) SetOnPathChanged(fn func(*TabbedPane, string)) { tp.onPathChanged = fn }
+
+func (tp *TabbedPane) notifyPathChanged() {
+	if tp.onPathChanged == nil {
+		return
+	}
+	if fm := tp.currentFM(); fm != nil {
+		tp.onPathChanged(tp, fm.CurrentPath())
+	}
+}
 
 // SetSibling wires the other pane so copy/move always target its current tab.
 func (tp *TabbedPane) SetSibling(other *TabbedPane) {
@@ -131,6 +155,13 @@ func (tp *TabbedPane) ShowFilter() {
 	}
 }
 
+// SelectAll selects every row of the current tab's listing.
+func (tp *TabbedPane) SelectAll() {
+	if fm := tp.currentFM(); fm != nil {
+		fm.SelectAll()
+	}
+}
+
 // PreviewHandlesKey routes keys to the current tab's preview grid.
 func (tp *TabbedPane) PreviewHandlesKey(key *fyne.KeyEvent) bool {
 	if fm := tp.currentFM(); fm != nil {
@@ -179,7 +210,13 @@ func (tp *TabbedPane) addTab(path string) *FileManager {
 			tp.onBookmark(path)
 		}
 	})
-	fm.onPathChanged = func(string) { tp.updateTabBar() }
+	fm.onPathChanged = func(string) {
+		tp.updateTabBar()
+		if tp.currentFM() == fm {
+			tp.notifyPathChanged()
+		}
+	}
+	fm.SetKeyHandler(tp.onKey)
 	fm.onOpenInNewTab = tp.NewTabAt
 	if tp.previewReady {
 		fm.InitPreview(tp.previewCfg, tp.previewThumb)
@@ -209,6 +246,7 @@ func (tp *TabbedPane) selectTab(idx int) {
 	tp.stack.Refresh()
 	tp.syncSiblings()
 	tp.updateTabBar()
+	tp.notifyPathChanged()
 }
 
 func (tp *TabbedPane) currentFM() *FileManager {

@@ -125,6 +125,11 @@ func main() {
 	left.InitPreview(galCfg, previewThumb)
 	right.InitPreview(galCfg, previewThumb)
 
+	// The Dolphin-style bottom terminal drawer. It starts hidden; F4 toggles
+	// it and the shell follows whichever pane is active (local directories
+	// only — tie:/mtp: locations leave the shell where it is).
+	terminalPanel := ui.NewTerminalPanel(mainWin, left.CurrentPath())
+
 	// One panel is "active" at a time (highlighted); interacting with a panel
 	// makes it active. Shared actions (bookmark navigation, add-bookmark) target
 	// the active panel.
@@ -133,15 +138,59 @@ func main() {
 		active = pane
 		left.SetActive(pane == left)
 		right.SetActive(pane == right)
+		terminalPanel.Follow(pane.CurrentPath())
 	}
 	left.SetOnActive(setActive)
 	right.SetOnActive(setActive)
 	setActive(left)
 
+	// Navigation and tab switches in the active pane keep the terminal's
+	// working directory in sync. The other pane's path is irrelevant.
+	onPanePathChanged := func(pane *ui.TabbedPane, path string) {
+		if pane == active {
+			terminalPanel.Follow(path)
+		}
+	}
+	left.SetOnPathChanged(onPanePathChanged)
+	right.SetOnPathChanged(onPanePathChanged)
+
+	// toggleTerminal is shared by F4, the app menu and the terminal's close
+	// button. content is assigned below; refreshing it makes the bottom border
+	// reclaim or release the drawer's height (Show/Hide only toggle a flag).
+	toggleTerminal := func() {
+		terminalPanel.Toggle(active.CurrentPath())
+		if content != nil {
+			content.Refresh()
+		}
+	}
+	terminalPanel.SetOnHidden(func() {
+		if content != nil {
+			content.Refresh()
+		}
+		active.FocusPane()
+	})
+
+	// F4 is a plain function key, so Fyne delivers it to the focused widget
+	// rather than as a window shortcut. The canvas handler covers the no-focus
+	// case; panes forward it from their table/entries, and the terminal wrapper
+	// intercepts it before the shell sees it.
+	globalKey := func(ev *fyne.KeyEvent) bool {
+		if ev.Name == fyne.KeyF4 {
+			toggleTerminal()
+			return true
+		}
+		return false
+	}
+	left.SetKeyHandler(globalKey)
+	right.SetKeyHandler(globalKey)
+
 	// While a pane is in preview mode it owns the keyboard: route window
 	// key events to the active pane's gallery (scroll, image nav); Escape
 	// backs out of an image/video or leaves preview mode.
 	mainWin.Canvas().SetOnTypedKey(func(key *fyne.KeyEvent) {
+		if globalKey(key) {
+			return
+		}
 		active.PreviewHandlesKey(key)
 	})
 
@@ -149,6 +198,11 @@ func main() {
 	// the page bar that shares its footer), which is otherwise hidden for
 	// single-page listings.
 	mainWin.Canvas().AddShortcut(ui.FilterShortcut, func(fyne.Shortcut) { active.ShowFilter() })
+
+	// Ctrl+A selects every row of the active pane's current listing. Focused
+	// text fields and the terminal consume it first, where it keeps its
+	// usual meaning.
+	mainWin.Canvas().AddShortcut(ui.SelectAllShortcut, func(fyne.Shortcut) { active.SelectAll() })
 
 	// Ctrl+Tab switches keyboard focus between the panes.
 	mainWin.Canvas().AddShortcut(ui.SwitchPaneShortcut, func(fyne.Shortcut) {
@@ -363,7 +417,8 @@ func main() {
 		fyne.NewMenuItem("MusicBrainz…", func() {
 			ui.ShowMusicBrainzSettings(mainWin, &appCfg)
 		}),
-		fyne.NewMenuItem("Terminal…", func() {
+		fyne.NewMenuItem("Terminal panel (F4)", toggleTerminal),
+		fyne.NewMenuItem("Terminal command…", func() {
 			ui.ShowTerminalSettings(mainWin, &appCfg)
 		}),
 	)
@@ -379,7 +434,11 @@ func main() {
 	// full-width top row above the whole window only pushed the tabs down.
 	leftPane := container.NewBorder(menuBtn, devicesBox, nil, nil, sidebar)
 
-	content = container.NewBorder(nil, opsPanel, leftPane, nil, twin)
+	// The bottom border stacks the running transfer list above the terminal
+	// drawer. Hidden children are skipped by the VBox (and the border), so the
+	// window shrinks back when either is closed.
+	bottom := container.NewVBox(opsPanel, terminalPanel.View())
+	content = container.NewBorder(nil, bottom, leftPane, nil, twin)
 
 	// Rebuild the devices list on hot-plug; hide the whole section when empty so
 	// it does not reserve space. Show()/Hide() only toggles the flag, so refresh
@@ -422,6 +481,7 @@ func main() {
 		appCfg.RightPath = right.CurrentPath()
 		_ = appCfg.Save()
 		stopOpsView()
+		terminalPanel.Close()
 		devMgr.Close()
 		mainWin.Close()
 	}

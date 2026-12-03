@@ -110,7 +110,7 @@ func openTerminal(cfg *config.Config, dir string) error {
 		cmdline = cfg.TerminalCommand()
 	}
 	if cmdline == "" {
-		return fmt.Errorf("no terminal configured (Menu → Terminal…)")
+		return fmt.Errorf("no terminal configured (Menu → Terminal command…)")
 	}
 	cmd := buildTerminalCommand(cmdline, dir)
 	if cmd == nil {

@@ -12,6 +12,12 @@ var FilterShortcut fyne.Shortcut = &desktop.CustomShortcut{
 	Modifier: fyne.KeyModifierShortcutDefault,
 }
 
+// SelectAllShortcut selects every row of the active pane's current listing.
+// Fyne's driver reports Ctrl+A as the built-in ShortcutSelectAll (not a custom
+// shortcut), so the registered value must use that name; a focused Entry or
+// terminal handles it first, keeping the usual text/shell meaning.
+var SelectAllShortcut fyne.Shortcut = &fyne.ShortcutSelectAll{}
+
 // SwitchPaneShortcut moves keyboard focus to the other twin-panel pane.
 // Control is used explicitly (rather than the platform shortcut modifier)
 // because Cmd+Tab is reserved by macOS.
@@ -40,12 +46,14 @@ var CloseTabShortcut fyne.Shortcut = &desktop.CustomShortcut{
 type shortcutEntry struct {
 	widget.Entry
 	onShortcut  func(fyne.Shortcut)
+	onKey       func(*fyne.KeyEvent) bool
 	onEscape    func()
 	onFocusLost func()
 }
 
 func newShortcutEntry(onShortcut func(fyne.Shortcut)) *shortcutEntry {
 	e := &shortcutEntry{onShortcut: onShortcut}
+	e.Wrapping = fyne.TextWrap(fyne.TextTruncateClip)
 	e.ExtendBaseWidget(e)
 	return e
 }
@@ -58,6 +66,9 @@ func (e *shortcutEntry) TypedShortcut(s fyne.Shortcut) {
 }
 
 func (e *shortcutEntry) TypedKey(ev *fyne.KeyEvent) {
+	if e.onKey != nil && e.onKey(ev) {
+		return
+	}
 	e.Entry.TypedKey(ev)
 	if ev.Name == fyne.KeyEscape && e.onEscape != nil {
 		e.onEscape()

@@ -75,13 +75,14 @@ type FileManager struct {
 	pathEditing    bool
 	tagPanel       *TagPanel
 	content        *fyne.Container
-	wrapper        *fyne.Container    // content + active-panel highlight border
-	activeBorder   *canvas.Rectangle  // outline shown when this panel is active
-	active         bool               // whether this panel is the focused one
-	onActivate     func(*FileManager) // called when this panel should become active
-	onBookmark     func(path string)  // called by the toolbar bookmark button
-	onPathChanged  func(string)       // called after navigation (tab title updates)
-	onOpenInNewTab func(string)       // Ctrl+click on a folder
+	wrapper        *fyne.Container           // content + active-panel highlight border
+	activeBorder   *canvas.Rectangle         // outline shown when this panel is active
+	active         bool                      // whether this panel is the focused one
+	onActivate     func(*FileManager)        // called when this panel should become active
+	onBookmark     func(path string)         // called by the toolbar bookmark button
+	onPathChanged  func(string)              // called after navigation (tab title updates)
+	onOpenInNewTab func(string)              // Ctrl+click on a folder
+	onKey          func(*fyne.KeyEvent) bool // window-level keys from focused widgets
 
 	dragGhost *widget.PopUp // floating indicator shown while dragging rows
 	dragLabel string        // text for the drag indicator (empty when not dragging)
@@ -95,7 +96,7 @@ type FileManager struct {
 	// showing search results rather than a directory listing; searchBasePath is
 	// the location to restore when the search is cleared.
 	searchBox      *fyne.Container
-	searchEntry    *widget.Entry
+	searchEntry    *shortcutEntry
 	searchStatus   *widget.Label
 	searchClear    *widget.Button
 	searchActive   bool
@@ -155,6 +156,7 @@ func NewFileManager(startPath string, registry *fs.Registry, ops *fs.Operations,
 	fm.table.OnDragStart = fm.onDragStart
 	fm.table.OnDragMove = fm.onDragMove
 	fm.table.OnDrop = fm.onDrop
+	fm.table.OnKey = fm.keyPress
 
 	ft := fm.table.GetFlexTable()
 	ft.SetCreateCell(fm.createCell)
@@ -176,6 +178,7 @@ func NewFileManager(startPath string, registry *fs.Registry, ops *fs.Operations,
 			fm.ShowFilter()
 		}
 	})
+	fm.addr.onKey = fm.keyPress
 	fm.addr.OnSubmitted = func(s string) {
 		fm.endPathEdit()
 		fm.navigateTo(strings.TrimSpace(s))
@@ -187,7 +190,8 @@ func NewFileManager(startPath string, registry *fs.Registry, ops *fs.Operations,
 	// Free-text search lives in the toolbar; the entry, its Clear button and
 	// the result status line stay together at the top of the pane. Search is a
 	// temporary view of tie results; navigating away clears it.
-	fm.searchEntry = widget.NewEntry()
+	fm.searchEntry = newShortcutEntry(nil)
+	fm.searchEntry.onKey = fm.keyPress
 	fm.searchEntry.SetPlaceHolder("Search files and folders…")
 	fm.searchEntry.OnSubmitted = fm.runSearch
 	fm.searchStatus = widget.NewLabel("")
@@ -993,13 +997,46 @@ func (fm *FileManager) applySort() {
 
 func (fm *FileManager) selectRow(row int) {
 	fm.markActive()
+	fm.syncSelection()
+}
+
+// syncSelection rebuilds selectedEntries from the table's selected rows. The
+// table owns the row set (clicks and Ctrl+A mutate it); the pane mirrors it for
+// menu actions and the tag panel.
+func (fm *FileManager) syncSelection() {
 	fm.selectedEntries = fm.selectedEntries[:0]
 	for _, r := range fm.table.SelectedRows() {
 		if r >= 0 && r < len(fm.pageEntries) {
 			fm.selectedEntries = append(fm.selectedEntries, fm.pageEntries[r])
 		}
 	}
-	fm.tagPanel.OnSelectionChanged()
+	if fm.tagPanel != nil {
+		fm.tagPanel.OnSelectionChanged()
+	}
+}
+
+// selectAll selects every row of the active page (the matching rows of an
+// in-page filter) and mirrors the selection into the pane.
+func (fm *FileManager) selectAll() {
+	fm.markActive()
+	if fm.preview != nil && fm.preview.on {
+		return // the thumbnail grid has no row selection
+	}
+	fm.table.SelectAll()
+	fm.syncSelection()
+}
+
+// SelectAll is the exported entry point used by the Ctrl+A shortcut.
+func (fm *FileManager) SelectAll() { fm.selectAll() }
+
+// SetKeyHandler installs the window-level key hook consulted by this pane's
+// focused widgets (table, filter, path and search entries).
+func (fm *FileManager) SetKeyHandler(fn func(*fyne.KeyEvent) bool) { fm.onKey = fn }
+
+// keyPress consults the pane's key handler and reports whether it consumed the
+// event.
+func (fm *FileManager) keyPress(ev *fyne.KeyEvent) bool {
+	return fm.onKey != nil && fm.onKey(ev)
 }
 
 // clearSelection deselects all rows and updates the tag panel.

@@ -46,7 +46,7 @@ func blendColor(base, over color.Color, t float64) color.NRGBA {
 type FlexTable struct {
 	widget.BaseWidget
 	data  *TableData
-	table *widget.Table
+	table *keyTable
 	// Row-interaction hooks. Row is the display-row index into the currently
 	// set data. They fire from both string-mode (TableCell) and widget-mode
 	// (WidgetCell) cells. OnClickSecondary receives the cell object so callers
@@ -63,7 +63,12 @@ type FlexTable struct {
 	// OnBackgroundTapped fires for taps inside the table that miss every cell
 	// (for example the empty space below the last row).
 	OnBackgroundTapped func()
-	SelectColumn       int
+	// OnKey, when set, receives key events before the table's built-in
+	// navigation. Returning true consumes the event. It exists because Fyne
+	// only offers typed-key callbacks for the widget that owns focus, and the
+	// inner table is the focused object.
+	OnKey        func(*fyne.KeyEvent) bool
+	SelectColumn int
 	// OnSort, when set, is called on a header click instead of the built-in
 	// in-place TableData sort. It lets a consumer that owns the backing data
 	// (e.g. an external []Entry) re-sort its own source and rebuild the table.
@@ -125,7 +130,7 @@ func NewFlexTable(data *TableData, onClick func(row int)) *FlexTable {
 		// headerBgColor: color.RGBA{85, 170, 127, 255},
 	}
 
-	table.table = widget.NewTable(
+	table.table = newKeyTable(
 		func() (int, int) {
 			return table.data.RowCount(), table.data.ColumnCount()
 		},
@@ -205,6 +210,9 @@ func NewFlexTable(data *TableData, onClick func(row int)) *FlexTable {
 				}
 			}
 		})
+	table.table.onKey = func(ev *fyne.KeyEvent) bool {
+		return table.OnKey != nil && table.OnKey(ev)
+	}
 	table.table.ShowHeaderRow = true
 	table.table.OnBackgroundTapped = func(*fyne.PointEvent) {
 		if table.OnBackgroundTapped != nil {
@@ -217,6 +225,30 @@ func NewFlexTable(data *TableData, onClick func(row int)) *FlexTable {
 	table.ExtendBaseWidget(table)
 
 	return table
+}
+
+// keyTable is the inner widget.Table with a typed-key hook. The table itself
+// owns keyboard focus, so without this wrapper a plain function key (F4) would
+// be swallowed before the window-level handler could see it.
+type keyTable struct {
+	widget.Table
+	onKey func(*fyne.KeyEvent) bool
+}
+
+func newKeyTable(length func() (rows int, cols int), create func() fyne.CanvasObject, update func(widget.TableCellID, fyne.CanvasObject)) *keyTable {
+	t := &keyTable{}
+	t.Length = length
+	t.CreateCell = create
+	t.UpdateCell = update
+	t.ExtendBaseWidget(t)
+	return t
+}
+
+func (t *keyTable) TypedKey(ev *fyne.KeyEvent) {
+	if t.onKey != nil && t.onKey(ev) {
+		return
+	}
+	t.Table.TypedKey(ev)
 }
 
 func (t *FlexTable) SetData(data *TableData) {
@@ -266,6 +298,10 @@ func (t *FlexTable) Focus() {
 	}
 }
 
+// SetOnKey installs the typed-key hook run before the table's built-in
+// navigation. Returning true consumes the event.
+func (t *FlexTable) SetOnKey(fn func(*fyne.KeyEvent) bool) { t.OnKey = fn }
+
 // SetSort records the current sort column and direction for the header arrow
 // without triggering a sort. Consumers that own their own sort state (via
 // OnSort) call it to seed the arrow before any header click.
@@ -301,7 +337,7 @@ func (t *FlexTable) SetUpdateCell(fn func(col, row int, obj fyne.CanvasObject)) 
 }
 
 type tableRenderer struct {
-	table   *widget.Table
+	table   *keyTable
 	objects []fyne.CanvasObject
 }
 
@@ -504,6 +540,26 @@ func (t *FlexTable) ClearSelection() {
 	}
 	t.selectedRows = map[int]bool{}
 	t.selAnchor = -1
+	t.Refresh()
+}
+
+// SelectAll selects every row of the currently displayed data (the current
+// page, and only the rows matching an in-page filter when one is active).
+func (t *FlexTable) SelectAll() {
+	rows := 0
+	if t.data != nil {
+		rows = t.data.RowCount()
+	}
+	selected := make(map[int]bool, rows)
+	for r := 0; r < rows; r++ {
+		selected[r] = true
+	}
+	t.selectedRows = selected
+	if rows > 0 {
+		t.selAnchor = 0
+	} else {
+		t.selAnchor = -1
+	}
 	t.Refresh()
 }
 

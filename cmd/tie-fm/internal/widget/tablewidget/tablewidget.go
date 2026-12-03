@@ -25,8 +25,8 @@ type TableWidget struct {
 	table         *FlexTable
 	currentPage   binding.Int
 	currentFilter string
-	filterEntry   *widget.Entry
-	pageEntry     *widget.Entry
+	filterEntry   *keyEntry
+	pageEntry     *keyEntry
 	currentData   *TableData
 	filteredData  *TableData
 	totalPages    binding.Int
@@ -57,6 +57,10 @@ type TableWidget struct {
 	OnDragStart func(row int)
 	OnDragMove  func(absPos fyne.Position)
 	OnDrop      func(row int, absPos fyne.Position)
+
+	// OnKey, when set, receives typed keys before the table (or its filter
+	// entry) handles them. Returning true consumes the event.
+	OnKey func(*fyne.KeyEvent) bool
 }
 
 func (ctx *TableWidget) GetFlexTable() *FlexTable {
@@ -143,8 +147,10 @@ func NewTableWidget(title string, pageSize int) *TableWidget {
 	ctx.table.OnDragStart = ctx.cellOnDragStart
 	ctx.table.OnDragMove = ctx.cellOnDragMove
 	ctx.table.OnDrop = ctx.cellOnDrop
+	ctx.table.SetOnKey(ctx.keyPress)
 
-	currentPage := widget.NewEntryWithData(binding.IntToString(ctx.currentPage))
+	currentPage := newKeyEntry(ctx.keyPress)
+	currentPage.Bind(binding.IntToString(ctx.currentPage))
 	currentPage.Validator = nil
 	ctx.pageEntry = currentPage
 	currentPage.OnSubmitted = func(s string) {
@@ -302,6 +308,15 @@ func (ctx *TableWidget) SelectedRows() []int {
 // ClearSelection deselects all rows.
 func (ctx *TableWidget) ClearSelection() { ctx.table.ClearSelection() }
 
+// SelectAll selects every row of the current page (only the rows matching the
+// in-page filter when one is active).
+func (ctx *TableWidget) SelectAll() { ctx.table.SelectAll() }
+
+// keyPress forwards a typed key to OnKey, if installed.
+func (ctx *TableWidget) keyPress(ev *fyne.KeyEvent) bool {
+	return ctx.OnKey != nil && ctx.OnKey(ev)
+}
+
 func (ctx *TableWidget) cellOnClick(row int) {
 	if ctx.OnRowSelected != nil {
 		ctx.OnRowSelected(ctx.origRow(row))
@@ -380,8 +395,31 @@ func (ctx *TableWidget) ClearFilter() {
 	ctx.setFooterVisible(pages > 1)
 }
 
-func (ctx *TableWidget) newFilterWidget() *widget.Entry {
-	filter := widget.NewEntry()
+// keyEntry is an Entry that offers a typed-key hook before its own handling.
+// Fyne dispatches plain function keys to the focused widget only, so the in-page
+// filter needs its own forwarding to keep window-level actions (F4) working
+// while it has focus.
+type keyEntry struct {
+	widget.Entry
+	onKey func(*fyne.KeyEvent) bool
+}
+
+func newKeyEntry(onKey func(*fyne.KeyEvent) bool) *keyEntry {
+	e := &keyEntry{onKey: onKey}
+	e.Wrapping = fyne.TextWrap(fyne.TextTruncateClip)
+	e.ExtendBaseWidget(e)
+	return e
+}
+
+func (e *keyEntry) TypedKey(ev *fyne.KeyEvent) {
+	if e.onKey != nil && e.onKey(ev) {
+		return
+	}
+	e.Entry.TypedKey(ev)
+}
+
+func (ctx *TableWidget) newFilterWidget() *keyEntry {
+	filter := newKeyEntry(ctx.keyPress)
 	ctx.filterEntry = filter
 	filter.PlaceHolder = "Filter in page"
 	filter.OnChanged = func(text string) {

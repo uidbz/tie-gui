@@ -23,6 +23,17 @@ tie-fm browses two kinds of location side by side:
   sidebar (bookmarks). Clicking beside the breadcrumb swaps the path buttons
   for an editable location field. Ctrl+Tab switches the active pane; clicking
   empty space in a table also focuses that pane.
+- Ctrl+A selects every row of the active pane's listing (the current page, and
+  only the rows matching the in-page filter when one is active). The selection
+  feeds the same tag panel and context-menu actions as a click or shift-range
+  selection.
+- **Embedded terminal panel** (F4, like Dolphin): an in-window shell in a
+  bottom drawer. The shell follows the active pane's current local directory
+  as you navigate or switch panes, so `cd` in the file manager moves the
+  terminal's working directory with it. F4 toggles the drawer; the shell keeps
+  running while it is hidden. `tie:`/`mtp:` locations leave the shell in its
+  last local directory. This is separate from the external terminal action
+  below.
 - Tabs per pane: the + button or Ctrl+T opens a tab at the current location,
   Ctrl+W closes it, and Ctrl+clicking a folder (or breadcrumb) opens it in a
   new tab. Each tab keeps its own history, search and tag-filter state.
@@ -34,10 +45,10 @@ tie-fm browses two kinds of location side by side:
   a skipped move keeps its source. Applies to local copies and tie imports
   alike.
 - Context menu extras: "New file…" creates an empty file (local), and "Open
-  in terminal" starts a terminal at the directory (the command is configurable
-  under Menu → "Terminal…", falling back to `$TERMINAL` or the first known
-  terminal emulator in PATH; `%d` is replaced by the directory, otherwise the
-  terminal inherits it as its working directory).
+  in terminal" starts an **external** terminal at the directory (the command is
+  configurable under Menu → "Terminal command…", falling back to `$TERMINAL`
+  or the first known terminal emulator in PATH; `%d` is replaced by the
+  directory, otherwise the terminal inherits it as its working directory).
 - tie browsing with a tag panel that swaps between two modes:
   - **Filter by tags** when nothing is selected — pick include/exclude tags to
     query the listing. The quick-pick list shows your **favorite tags**, and
@@ -124,6 +135,10 @@ tie-fm keeps its own settings (separate from the tie client config) at
 Favorite *tags* are not kept here — they live in the tie collection itself (the
 `("tags","favorite",<tag>)` triple), shared across tie clients.
 
+The embedded terminal panel (F4) runs `$SHELL` (falling back to `bash`) and
+does not use the external terminal command above. It follows the active pane by
+sending a `cd` to the running shell; a hidden panel keeps its session alive.
+
 The tie client config itself is a separate TOML file; select one at runtime via
 **tie-fm → Select tie config…**, or use the built-in local-server default.
 
@@ -182,7 +197,7 @@ Command = "gimp"
 main.go                      window, menu, sidebar, wiring
 internal/config              persisted settings (bookmarks, tie config, file apps)
 internal/fs                  filesystem providers: local + tie (TagStore), operations
-internal/ui                  file-manager panel, tag panel, file-op view, icons, launcher
+internal/ui                  file-manager panel, tag panel, file-op view, icons, launcher, terminal drawer
 internal/ui/icons            vendored KDE Breeze mimetype icons (light + dark)
 internal/widget/tablewidget  paginated, sortable table widget
 ```

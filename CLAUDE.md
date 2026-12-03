@@ -10,7 +10,7 @@ Fyne fork — hence the monorepo.
 |------|------|
 | `cmd/imgview/` | Local-filesystem image viewer entry point |
 | `cmd/tie-view/` | tie-network image viewer entry point (also opens local directories/images/archives like imgview) |
-| `cmd/tie-fm/` | Twin-panel file manager (local files ↔ tie), folded in from the standalone tie-fm repo; imports the shared `tagselection` widget (its old vendored copy was deleted). Dot-files (leading `.`) are hidden by default; the checkable Menu item "Show hidden files" toggles `Config.ShowHidden` and reloads both panes (`visibleEntries`, applies to every provider); the table's filter/page footer is hidden unless the listing spans more than one 2000-entry page, and `Ctrl+I` (`Cmd+I` on macOS) reveals it and focuses the in-page filter; Delete is offered for local and `tie:` rows, covers the whole multi-selection (the clicked row must be part of it), and tie unlinks triples recursively while leaving blobs to the filehost's retention, see `docs/TIE-FM-DELETE.md`; archives get a context-menu "Extract archive to here" (see "tie-fm archive extraction"); copy/move destination conflicts prompt with a Dolphin-style dialog (see "tie-fm copy/move conflicts"); the context menu also offers "New file…" (backends implementing `fs.FileMaker`, local) and "Open in terminal" (local entries; terminal from `Config.Terminal`, `$TERMINAL`, or the first known emulator in PATH, set in Menu → "Terminal…") |
+| `cmd/tie-fm/` | Twin-panel file manager (local files ↔ tie), folded in from the standalone tie-fm repo; imports the shared `tagselection` widget (its old vendored copy was deleted). Dot-files (leading `.`) are hidden by default; the checkable Menu item "Show hidden files" toggles `Config.ShowHidden` and reloads both panes (`visibleEntries`, applies to every provider); the table's filter/page footer is hidden unless the listing spans more than one 2000-entry page, and `Ctrl+I` (`Cmd+I` on macOS) reveals it and focuses the in-page filter; Delete is offered for local and `tie:` rows, covers the whole multi-selection (the clicked row must be part of it), and tie unlinks triples recursively while leaving blobs to the filehost's retention, see `docs/TIE-FM-DELETE.md`; archives get a context-menu "Extract archive to here" (see "tie-fm archive extraction"); copy/move destination conflicts prompt with a Dolphin-style dialog (see "tie-fm copy/move conflicts"); the context menu also offers "New file…" (backends implementing `fs.FileMaker`, local) and "Open in terminal" (local entries; external terminal from `Config.Terminal`, `$TERMINAL`, or the first known emulator in PATH, set in Menu → "Terminal command…"), `Ctrl+A` selects the active pane's page, and F4 toggles the embedded bottom terminal (see "tie-fm terminal panel & select-all") |
 | `cmd/tie-fm/internal/` | tie-fm internals: `config`, `fs` (local/tie/mtp providers), `ui` (incl. `preview.go`: per-pane thumbnail grid embedding `gallery`), `widget/tablewidget` |
 | `cmd/tie-audio/` | Tag-driven audio player entry point (`internal/` has its own config/data/history/playback/ui; Home page + play history, see the sections at the end) |
 | `cmd/tie-browser/` | Point-and-click browser/designer for fynerisor scenes stored in tie (see "tie-browser" at the end) |
@@ -732,6 +732,52 @@ scrolled, which made a directory change *sometimes* show nothing:
   `TableWidget.ResetPage` (directory change), page navigation (prev/next/
   first/last/page entry) and filter edits. Plain `reload()` keeps the offset,
   so a refresh or a finished copy does not jump to the top.
+
+## tie-fm terminal panel & select-all (`internal/ui/terminalpanel.go`, `internal/widget/tablewidget`)
+
+**Ctrl+A** (`ui.SelectAllShortcut`, `KeyModifierShortcutDefault`) is a canvas
+shortcut → `TabbedPane.SelectAll` → `FileManager.selectAll` →
+`TableWidget.SelectAll` → `FlexTable.SelectAll`. It selects the rows of the
+current page (an in-page filter limits it to matching rows; `SelectedRows`
+maps back through `RowMapping`), then rebuilds `selectedEntries` and fires the
+tag panel, so Ctrl+A feeds the same context-menu/tag actions as a click.
+Focused text entries keep Ctrl+A for text selection, and the terminal forwards
+it to the shell.
+
+**F4** is a plain function key, so Fyne delivers it to the *focused widget*
+rather than the canvas; a canvas shortcut cannot see it. The panel is wired
+through every focus owner: `keyTable` in `tablewidget/flextable.go` is a
+`widget.Table` subclass whose `TypedKey` calls `FlexTable.OnKey` before the
+table's arrow handling (the table is the focused object, not `FlexTable`);
+`keyEntry` wrappers do the same for the filter and page entries;
+`shortcutEntry.onKey` covers the path and search entries; `terminalWidget` in
+`terminalpanel.go` intercepts it before the shell; `mainWin.Canvas().SetOnTypedKey`
+covers the no-focus case. `TabbedPane.SetKeyHandler` propagates the main
+handler to every current and future tab (`FileManager.SetKeyHandler` →
+`table.OnKey`/entry hooks).
+
+`TerminalPanel` wraps `github.com/fyne-io/terminal` in the bottom border:
+`container.NewVBox(opsPanel, terminalPanel.View())` under the twin panes. Its
+body stacks a transparent 260 px spacer with the terminal (the package's
+MinSize is ~2 cells); a header shows the followed directory and a close button,
+and the drawer starts hidden. F4 / Menu → "Terminal panel (F4)" / the close
+button call `Toggle`; hiding keeps the shell (and scrollback/running commands)
+alive, closing the window calls `Close`. A shell that exits hides the drawer
+and the next F4 starts a fresh one.
+
+`Follow(path)` is called from `main` on active-pane switches
+(`setActive`) and on active-tab navigation (`TabbedPane.SetOnPathChanged`,
+whose callback ignores the inactive pane). Only absolute local paths count
+(`fs.IsLocal`/`fs.LocalPath`); `tie:`/`mtp:` locations leave the shell where it
+is, and the last local directory is used when the drawer is next opened. A
+running shell gets `\x15cd -- <single-quoted path>\r` (Ctrl+U clears a
+half-typed line; Windows uses PowerShell `cd "…"`), deduped by `shellDir`. The
+250 ms `ready` gate after startShell avoids writing during PTY setup; a
+directory change in that window is applied when it lands. The shell starts via
+`SetStartDir` + `RunLocalShell` with `$SHELL` (terminal's own fallback is bash);
+the external "Open in terminal" action still uses `Config.Terminal`.
+
+---
 
 ## tie-fm archive extraction (`cmd/tie-fm/internal/fs/extract.go`)
 
