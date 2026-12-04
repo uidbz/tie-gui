@@ -104,3 +104,5 @@ require (
 )
 
 replace fyne.io/fyne/v2 => ./third_party/fyne
+
+replace github.com/fyne-io/terminal => ./third_party/terminal

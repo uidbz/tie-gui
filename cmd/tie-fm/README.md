@@ -138,6 +138,9 @@ Favorite *tags* are not kept here — they live in the tie collection itself (th
 The embedded terminal panel (F4) runs `$SHELL` (falling back to `bash`) and
 does not use the external terminal command above. It follows the active pane by
 sending a `cd` to the running shell; a hidden panel keeps its session alive.
+Its ANSI palette is remapped to the tie colors (via the vendored
+`third_party/terminal` fork), so prompts, `ls` and other colored output stay
+readable on the tie background in both light and dark themes.
 
 The tie client config itself is a separate TOML file; select one at runtime via
 **tie-fm → Select tie config…**, or use the built-in local-server default.

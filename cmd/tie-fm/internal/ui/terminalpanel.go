@@ -17,6 +17,7 @@ import (
 	"github.com/fyne-io/terminal"
 
 	"github.com/uidbz/tie-gui/cmd/tie-fm/internal/fs"
+	"github.com/uidbz/tie-gui/tiestyle"
 )
 
 // terminalHeight is the fixed height of the bottom terminal drawer. The panel
@@ -184,6 +185,9 @@ func (p *TerminalPanel) startShell() {
 		p.term.Terminal.Close()
 		p.term = nil
 	}
+	// The library's ANSI palette is process-global; re-applying the tie colors
+	// on each start keeps the shell on the current theme's colors.
+	terminal.SetPalette(tiestyle.TerminalColors())
 	t := &terminalWidget{
 		Terminal: terminal.New(),
 		win:      p.win,
