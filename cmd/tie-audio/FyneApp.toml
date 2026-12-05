@@ -3,7 +3,7 @@
   Name = "tie-audio"
   ID = "github.com.uidbz.tieaudio"
   Version = "1.0.0"
-  Build = 66
+  Build = 68
 
 [Migrations]
   fyneDo = true
