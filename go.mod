@@ -3,7 +3,8 @@ module github.com/uidbz/tie-gui
 go 1.27.2
 
 require (
-	fyne.io/fyne/v2 v2.8.2
+	fyne.io/fyne/v2 v2.8.3
+	github.com/deepnoodle-ai/risor/go/v3 v3.0.0-rc.3
 	github.com/disintegration/imaging v1.6.2
 	github.com/dsoprea/go-exif/v3 v3.0.1
 	github.com/fyne-io/terminal v0.0.0-20261023210238-45431670057e
@@ -15,7 +16,7 @@ require (
 	github.com/minio/highwayhash v1.0.3
 	github.com/pelletier/go-toml/v2 v2.2.1
 	github.com/uidbz/conf v1.1.6-0.20260830150407-08bf80e17ef6
-	github.com/uidbz/fynerisor v0.17.1-0.20261115210000-3d350b2555f3
+	github.com/uidbz/fynerisor v0.17.1-0.20261205221528-c4e9305b4a0d
 	github.com/uidbz/pwplay v0.3.1
 	github.com/uidbz/tie v0.9.0
 )

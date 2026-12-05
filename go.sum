@@ -30,6 +30,8 @@ github.com/d4l3k/messagediff v1.2.2-0.20190829033028-7e0a312ae40b/go.mod h1:Oozb
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+github.com/deepnoodle-ai/risor/go/v3 v3.0.0-rc.3 h1:IcpJGevPNONLDLNdaaK/NRKpa0RuYA7myhrsCfAvWv0=
+github.com/deepnoodle-ai/risor/go/v3 v3.0.0-rc.3/go.mod h1:B+ot700yblZynZyEdPM5aWpEBdQtsVQvykWg9FoImpI=
 github.com/deepnoodle-ai/risor/v2 v2.2.0 h1:T1MuZdW++NXv+BOKuky/KpBRtHIwmVOJChk1qtUFolo=
 github.com/deepnoodle-ai/risor/v2 v2.2.0/go.mod h1:3y7WJNp9qnQe4MtKeE2tiwDiIWS6AScz131IuRE6oRo=
 github.com/deepnoodle-ai/wonton v0.0.37 h1:NL71j6NUKpqAQ+T0HorbG7Difo77v9Dfelt6XpnGZ6w=
@@ -208,8 +210,8 @@ github.com/uidbz/conf v1.1.6-0.20260830150407-08bf80e17ef6 h1:GTI/4+CFJJDcBplnIY
 github.com/uidbz/conf v1.1.6-0.20260830150407-08bf80e17ef6/go.mod h1:XIwt3LLWCVqucBqkfBSAvr6Qs52z8VS+NXGRcdr6FQ8=
 github.com/uidbz/fyne-addons v0.1.4-0.20261113121242-20d000e59ca6 h1:KwnWEg0ynXWuto+UKhGBx57K8zB1XVYaLuyH9EJVIok=
 github.com/uidbz/fyne-addons v0.1.4-0.20261113121242-20d000e59ca6/go.mod h1:NFAbNx+5hhA0s15jmCja9Qbp8aay1JuKk0si3ipU+18=
-github.com/uidbz/fynerisor v0.17.1-0.20261115210000-3d350b2555f3 h1:GWhlnsw1PBntTF16LdN/+MxQwqwotLmKOxNonRgxI4Y=
-github.com/uidbz/fynerisor v0.17.1-0.20261115210000-3d350b2555f3/go.mod h1:g+oeceGJnFC7uRN+YrASt0jtQldVZqti+pFNrTh5vgA=
+github.com/uidbz/fynerisor v0.17.1-0.20261205221528-c4e9305b4a0d h1:ur9cbF4XYwwvkV7hFZdtD+SiLssqsquPUapJAXYoQ6Y=
+github.com/uidbz/fynerisor v0.17.1-0.20261205221528-c4e9305b4a0d/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/pwplay v0.3.1 h1:WlewxF57j3aasKf0EkCsBKlSyqYU11p2uc0lgOgXYHY=
 github.com/uidbz/pwplay v0.3.1/go.mod h1:xf0+TnsU08sOIEK/ezCUtjYYdp73S6uNJuuhmupAvic=
 github.com/uidbz/tie v0.9.0 h1:zPfNlAM2wxKRuYLJ9op4MtdjNQ+EVbpuuyITsRB4IeA=

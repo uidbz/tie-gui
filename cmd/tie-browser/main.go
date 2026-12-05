@@ -1,6 +1,7 @@
 // Command tie-browser is the tie-native scene browser: point-and-click pages
-// stored in a tie collection, rendered by fynerisor's scene runtime and edited
-// in place with the fynerisor designer.
+// stored in a tie collection, hosted on fynerisor's Risor v3 scene kernel
+// (gui/scene3) and edited in place with the fynerisor designer. Sidecars are
+// v3 page programs; tie-browser deliberately has no Risor v2 path.
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -35,9 +37,8 @@ import (
 	"github.com/uidbz/fynerisor/designer"
 	"github.com/uidbz/fynerisor/gui"
 	"github.com/uidbz/fynerisor/gui/guithread"
-	guiscene "github.com/uidbz/fynerisor/gui/scene"
+	"github.com/uidbz/fynerisor/gui/scene3"
 	"github.com/uidbz/fynerisor/scene"
-	scenehandlers "github.com/uidbz/fynerisor/scene/handlers"
 	"github.com/uidbz/fynerisor/scene/render"
 	renderbuiltin "github.com/uidbz/fynerisor/scene/render/builtin"
 	tieassets "github.com/uidbz/fynerisor/scene/render/tie"
@@ -95,6 +96,12 @@ type TieBrowser struct {
 	editor  *designer.Editor
 	home    string
 	pw      *pwclient.Client
+
+	// sceneMu guards the live v3 page and its init completion, which tests
+	// and hosts use as the happens-before edge after a navigation.
+	sceneMu   sync.Mutex
+	scenePage *scene3.Page
+	sceneInit <-chan struct{}
 }
 
 func newTieBrowser(a fyne.App, win fyne.Window, tc *client.TieClient, store *tiestore.Store) *TieBrowser {
@@ -110,13 +117,9 @@ func newTieBrowser(a fyne.App, win fyne.Window, tc *client.TieClient, store *tie
 		assets:  tieassets.New(tc),
 		reg:     reg,
 	}
-	t.window = gui.NewWindow(win,
-		gui.WithAppName("tie-browser"),
-		gui.WithGlobal("scene", guiscene.NewScene(guiscene.Config{
-			Registry: reg, Assets: t.assets, Embed: &render.StoreResolver{Store: store},
-			Navigator: tieNav{t}, Opener: tieOpener{t}, Status: func(s string) {},
-		}, "")),
-	)
+	// The browser shell needs fynerisor's window wrapper for its chrome; no
+	// v2 script ever runs on it (scene3 owns every page).
+	t.window = gui.NewWindow(win)
 	t.browser = browser.New(t.window, browser.Config{
 		MenuProvider: tieMenu{t},
 		LoadPage:     t.loadPage,
@@ -191,49 +194,106 @@ func (t *TieBrowser) loadPage(ctx context.Context, rawURL, _, _ string) (*browse
 
 func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 	t.source = string(p.Body)
-	doc, issues, err := scene.DecodeValidated(p.Body, t.reg.Registry)
+	t.sceneMu.Lock()
+	t.scenePage = nil
+	t.sceneInit = nil
+	t.sceneMu.Unlock()
+	_, issues, err := scene.DecodeValidated(p.Body, t.reg.Registry)
 	if err != nil {
 		return err
 	}
-	cfg := guiscene.Config{
-		Registry: t.reg, Assets: t.assets,
+	cfg := scene3.Config{
+		Version:   sceneSpecVersion,
+		StateText: sceneStateText,
+		// A scene is arbitrary data, so the host cannot know a page's state
+		// fields. An open record is the browser-wide state contract; a page
+		// keeps whatever keys it needs in it between events.
+		InitialState: map[string]any{},
+		Registry:     t.reg, Assets: t.assets,
 		Embed:     &render.StoreResolver{Store: t.store},
-		Window:    br.Window(),
+		Base:      p.URL,
 		Navigator: tieNav{t}, Opener: tieOpener{t},
 		Status: br.SetStatus,
+		Decls:  sceneDecls(),
 	}
-	page, err := guiscene.BuildPage(context.Background(), doc, cfg, p.URL, p.Version)
-	if err != nil {
-		return err
-	}
-	p.Dispose = page.View().Destroy
 
-	// Put the data-only page on screen before running the script: a script
-	// error must not leave a blank page, and scenes work without scripts.
-	view := page.CanvasObject()
+	banner := ""
+	addBanner := func(msg string) {
+		if msg == "" {
+			return
+		}
+		if banner == "" {
+			banner = msg
+		} else {
+			banner += " — " + msg
+		}
+	}
 	if scene.Errors(issues) > 0 {
-		banner := widget.NewLabel("Scene has validation problems: " + firstIssue(issues))
-		banner.Wrapping = fyne.TextWrapWord
-		view = container.NewBorder(banner, nil, nil, nil, view)
+		addBanner("Scene has validation problems: " + firstIssue(issues))
 	}
-	content := t.window.GetContentContainer()
-	content.Objects = []fyne.CanvasObject{view}
-	content.Refresh()
+	mount := func(page *scene3.Page) {
+		var view fyne.CanvasObject = page.View()
+		if banner != "" {
+			label := widget.NewLabel(banner)
+			label.Wrapping = fyne.TextWrapWord
+			view = container.NewBorder(label, nil, nil, nil, view)
+		}
+		content := t.window.GetContentContainer()
+		content.Objects = []fyne.CanvasObject{view}
+		content.Refresh()
+	}
 
+	script := string(p.Script)
 	if p.ScriptErr != nil {
 		log.Printf("tie-browser: sidecar script %s: %v", p.URL, p.ScriptErr)
 		br.SetStatus("Scene script unavailable: " + p.ScriptErr.Error())
+		addBanner("Scene script unavailable: " + shortError(p.ScriptErr))
+		script = ""
 	}
-	script := "window.SetContent(page)\n"
-	if len(p.Script) > 0 {
-		script = string(p.Script) + "\n" + script
+	if strings.TrimSpace(script) == "" {
+		script = sceneDataOnlyScript
 	}
-	br.Window().LoadScript(script)
-	br.Window().ExecuteWith(map[string]any{
-		"page":  page,
-		"scene": guiscene.NewScene(cfg, p.URL),
-	})
+
+	// Mount the data-only/v3 page before Init runs. A sidecar that does not
+	// compile on Risor v3 (including every old v2 page script) is reported and
+	// replaced by the data-only program: a broken script must not blank the
+	// page, and tie-browser deliberately has no v2 fallback.
+	page, initDone, err := scene3.Open(p.Body, script, cfg, nil, mount)
+	if err != nil {
+		log.Printf("tie-browser: Risor v3 sidecar %s: %v", p.URL, err)
+		br.SetStatus("Scene script is not a Risor v3 page: " + shortError(err))
+		addBanner("Scene script is not a Risor v3 page: " + shortError(err))
+		page, initDone, err = scene3.Open(p.Body, sceneDataOnlyScript, cfg, nil, mount)
+		if err != nil {
+			return err
+		}
+	}
+	var disposeOnce sync.Once
+	p.Dispose = func() {
+		disposeOnce.Do(func() {
+			page.Close()
+			page.View().Destroy()
+			t.sceneMu.Lock()
+			if t.scenePage == page {
+				t.scenePage = nil
+				t.sceneInit = nil
+			}
+			t.sceneMu.Unlock()
+		})
+	}
+	t.sceneMu.Lock()
+	t.scenePage = page
+	t.sceneInit = initDone
+	t.sceneMu.Unlock()
 	return nil
+}
+
+// currentScene returns the live v3 page and the channel that closes when its
+// init entry point has finished (nil before the first scene is mounted).
+func (t *TieBrowser) currentScene() (*scene3.Page, <-chan struct{}) {
+	t.sceneMu.Lock()
+	defer t.sceneMu.Unlock()
+	return t.scenePage, t.sceneInit
 }
 
 // saveThumbnail renders the saved scene offscreen and stores a preview blob.
@@ -472,13 +532,16 @@ func (o tieOpener) Pause() {
 // the page; saving reloads the scene.
 func (t *TieBrowser) editScript() { t.editScriptFor("") }
 
-// editScriptFor opens the sidecar editor. When handler is non-empty, a stub
-// is inserted if the function is not there yet; the designer's BeforeSave pass
-// adds the binding entry.
+// editScriptFor opens the sidecar editor. When handler is non-empty, a v3
+// handler stub is inserted if the program does not export it yet.
 func (t *TieBrowser) editScriptFor(handler string) {
 	p := t.browser.CurrentPage()
 	if p == nil || p.Kind != browser.KindScene || !p.Writable {
 		t.browser.SetStatus("This page has no editable script")
+		return
+	}
+	if p.ScriptErr != nil {
+		t.browser.SetStatus("Cannot edit script: " + p.ScriptErr.Error())
 		return
 	}
 	doc, err := scene.Decode(p.Body)
@@ -491,12 +554,12 @@ func (t *TieBrowser) editScriptFor(handler string) {
 		name = tiestore.DefaultScriptName
 	}
 	src := string(p.Script)
-	if handler != "" && !hasHandler(src, handler) {
-		src = "let " + handler + " = (evt) => {\n    // TODO: handle " + handler + "\n}\n\n" + src
+	if handler != "" && !hasV3Export(src, handler) {
+		src = v3HandlerStub(handler) + src
 	}
 	entry := widget.NewMultiLineEntry()
 	entry.SetText(src)
-	entry.SetPlaceHolder("// page.risor — runs after the data-only page is on screen.\n// page.Node(\"title\").SetText(\"Hello\")")
+	entry.SetPlaceHolder("// page.risor — a Risor v3 page program.\n// export const on_title_tapped = (doc: Doc, state: State, ev: Event): Outcome => ({\n//     state: state,\n//     actions: [{do: \"set\", node: \"title\", prop: \"text\", value: \"Hello\"}]\n// });")
 	entry.SetMinRowsVisible(18)
 	version := p.Version
 	reload := !t.browser.IsEditing()
@@ -514,39 +577,43 @@ func (t *TieBrowser) editScriptFor(handler string) {
 	d.Show()
 }
 
-func hasHandler(src, name string) bool {
-	return strings.Contains(src, "let "+name+" =") || strings.Contains(src, "let "+name+"=")
-}
-
-// rewriteSidecar runs the handler conversion before the designer saves. It
-// writes the sidecar through the tie store and returns whether the document
+// rewriteSidecar runs before the designer saves. It names unnamed call actions
+// and makes sure the v3 sidecar exports a handler for every call action, then
+// writes the sidecar through the tie store. It reports whether the document
 // gained handler names.
+//
+// A legacy v2 sidecar is left untouched: tie-browser has no v2 kernel, so the
+// page simply renders data-only until the script is rewritten for v3.
 func (t *TieBrowser) rewriteSidecar(doc *scene.Document) (bool, error) {
 	p := t.browser.CurrentPage()
-	if p == nil || p.Kind != browser.KindScene || doc.Script == "" {
+	if p == nil || p.Kind != browser.KindScene {
 		return false, nil
 	}
-	before, err := scene.Encode(doc)
-	if err != nil {
-		return false, err
+	names, changed := fillV3Handlers(doc)
+	if doc.Script == "" {
+		return changed, nil
 	}
-	res, err := scenehandlers.Apply(doc, string(p.Script))
-	if err != nil {
-		return false, err
+	if p.ScriptErr != nil {
+		// The sidecar could not be read (a transport error is not an empty
+		// script); never replace it with generated stubs.
+		return changed, nil
 	}
-	if res.Source != string(p.Script) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := t.store.SaveScript(ctx, p.URL, path.Base(doc.Script), []byte(res.Source)); err != nil {
-			return false, err
-		}
-		p.Script = []byte(res.Source)
+	src := string(p.Script)
+	if !isV3Sidecar(src) {
+		log.Printf("tie-browser: sidecar %s of %s is not a Risor v3 program; left unchanged", doc.Script, p.URL)
+		return changed, nil
 	}
-	after, err := scene.Encode(doc)
-	if err != nil {
-		return false, err
+	updated, added := ensureV3Stubs(src, names)
+	if !added {
+		return changed, nil
 	}
-	return !bytes.Equal(before, after), nil
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := t.store.SaveScript(ctx, p.URL, path.Base(doc.Script), []byte(updated)); err != nil {
+		return changed, err
+	}
+	p.Script = []byte(updated)
+	return true, nil
 }
 
 func (t *TieBrowser) saveScript(ref string, doc *scene.Document, name, src, version string, reload bool) {

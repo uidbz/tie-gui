@@ -3,7 +3,7 @@ ifeq ($(GOBIN),)
 GOBIN := $(shell go env GOPATH)/bin
 endif
 
-APPS := imgview tie-view tie-fm tie-audio
+APPS := imgview tie-view tie-fm tie-audio tie-browser
 
 # Desktop integration: `make install` also drops a .desktop entry and (where
 # the app has one) a 256x256 icon into the per-user XDG data directory, so the
@@ -15,12 +15,13 @@ ICON_DIR := $(XDG_DATA_HOME)/icons/hicolor/256x256/apps
 
 # Per-app fields: name|Exec field code|Comment|Categories|Keywords. The field
 # code is the launcher argument for files (%F) or URLs (%U); empty means the
-# app takes no startup argument. tie-fm and tie-audio do not parse startup
-# arguments, so they only take the bare Exec path.
+# app takes no startup argument. tie-fm, tie-audio and tie-browser do not parse
+# positional startup arguments, so they only take the bare Exec path.
 DESKTOP_imgview := imgview|%F|View local images and archives|Graphics;Viewer;|image;viewer;photo;archive;
 DESKTOP_tie-view := tie-view|%F|View and tag images stored in tie|Graphics;Viewer;|tie;image;viewer;tag;
 DESKTOP_tie-fm := tie-fm||Twin-panel file manager for local files and tie|System;FileTools;FileManager;|tie;file;manager;tag;
 DESKTOP_tie-audio := tie-audio||Play music stored in tie|AudioVideo;Audio;Player;|tie;audio;music;player;
+DESKTOP_tie-browser := tie-browser||Browse and edit scenes stored in tie|Graphics;Viewer;Development;|tie;scene;browser;designer;
 
 # Fyne targets the X11 driver by default on Linux; on a pure Wayland session
 # (WAYLAND_DISPLAY set, no Xwayland DISPLAY) the apps need the Wayland driver

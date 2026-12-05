@@ -1,6 +1,6 @@
 # Quick Start Guide
 
-Get imgview/tie-view running in 5 minutes.
+Get the tie-gui applications running in a few minutes.
 
 ## Prerequisites
 
@@ -54,6 +54,7 @@ go build ./cmd/imgview
 go build ./cmd/tie-view
 go build ./cmd/tie-fm
 go build ./cmd/tie-audio
+go build ./cmd/tie-browser
 
 # Without libmpv (no video support in imgview/tie-view):
 go build -tags nompv ./cmd/imgview ./cmd/tie-view
@@ -197,6 +198,35 @@ bindsym XF86AudioPrev  exec tie-audio -control previous
 
 Actions: `play-pause`, `play`, `pause`, `stop`, `next`, `previous`
 (equivalently `playerctl --player=tie_audio play-pause`).
+
+### tie-browser — Scenes and point-and-click pages
+
+```sh
+tie-browser
+tie-browser -home tie:/scenes/house/living-room
+tie-browser -config work -collection main
+```
+
+**Expected:** A browser window opening `tie:/scenes/home`. The first run
+creates that starter scene only when the directory does not exist at all.
+
+**Features:**
+- Declarative scene pages (x/y hotspots, layout containers, `tie.*` media
+  components) stored as `scene.json` in a tie directory, with
+  `thumbnail.png` previews and optional `page.risor` sidecars.
+- **Ctrl+E** / **F4** / the pencil opens the in-place designer. Done,
+  Ctrl+E and Ctrl+S go through Save/Discard/Cancel; a persistent
+  `● Unsaved / Saving… / Saved / Save failed` indicator tracks saves.
+- Sidecars are **Risor v3 page programs** only: exported entry points,
+  `{state, actions}` outcomes, `${...}` state bindings, named dynamic
+  listeners and `scene.parse/encode/new`. Legacy v2 scripts are not executed;
+  the page renders data-only with the compile error reported.
+- `tie.audio` PLAY actions stream through a pwplay-server (`-pwplay`,
+  default `http://localhost:8080`); images/documents and `tie.video` use the
+  system handler.
+
+See [cmd/tie-browser/README.md](../cmd/tie-browser/README.md) for the scene
+format, sidecar API and event/action reference.
 
 ---
 

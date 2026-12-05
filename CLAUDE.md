@@ -97,6 +97,7 @@ go build ./cmd/imgview        # local viewer
 go build ./cmd/tie-view        # tie-backed viewer
 go build ./cmd/tie-fm          # twin-panel file manager
 go build ./cmd/tie-audio  # tag-driven audio player
+go build ./cmd/tie-browser    # scene browser + designer (Risor v3)
 go build -tags nompv ./cmd/imgview ./cmd/tie-view ./cmd/tie-fm   # without libmpv (no video)
 go test ./...
 ```
@@ -2249,17 +2250,24 @@ scenes stored as tie directories: `tie:/scenes/home/` holds `scene.json`
 (versioned in `_prev`), an optional `page.risor` sidecar and a generated
 `thumbnail.png`. The directory DirUID is the scene identity; `(D, scene-doc, H)`
 is the version pointer, `member-of`/`links-to` index presented media and scene
-navigation.
+navigation. fynerisor is pinned to the `gui/scene3-prototype` branch (the
+Risor v3 scene kernel); there is no v2 sidecar path.
 
 - **Load path**: `loadPage` resolves the tie path, loads the document and (when
   `script` is set) its sidecar in the navigation goroutine. The starter page is
   created only when the scene directory does not exist at all; a directory
   without a document is an error, never overwritten. The window appears before
   any network work, and failures render an in-page error panel with Retry.
-- **Render path**: `renderScene` puts the data-only view on screen first and
-  runs the sidecar afterwards, so a broken script never blanks the page
-  (validation errors render with a banner). `browser.Page.Dispose` destroys the
-  view when the page is replaced or the editor opens.
+- **Render path**: `renderScene` mounts the scene through `gui/scene3` (Risor
+  v3 only — there is no v2 kernel or fallback). `scene3.Open` assembles the
+  page, mounts the view and runs `init` on its own goroutine, so a broken
+  script never blanks the page; a sidecar that fails v3 compilation is
+  reported and reopened with `sceneDataOnlyScript` (validation errors render
+  with a banner). `browser.Page.Dispose` closes the v3 page and destroys the
+  view when the page is replaced or the editor opens. Pages compile against
+  `sceneSpecVersion` `3.0`; the host-declared `State` is the open record
+  `map<any>` (`sceneStateText`) because a scene document cannot describe an
+  arbitrary page's state fields.
 - **Editing**: Ctrl+E or the pencil opens fynerisor's designer (F4 also works
   while the editor has focus). Done/Ctrl+E go through Save/Discard/Cancel; a
   persistent `● Unsaved / Saving… / Saved / Save failed` indicator lives in the
@@ -2269,7 +2277,28 @@ navigation.
   dialog (refused while the designer is open). Saving writes the script
   pointer and, when the scene had no `script`, adds `"script": "page.risor"`
   and saves the document; the page then reloads. Script errors never blank the
-  page (data-only render first).
+  page (data-only render first). Sidecars are v3 page programs: exported
+  entry points (`export const on_x_tapped = (doc: Doc, state: State, ev:
+  Event): Outcome => ...`) returning `{state, actions}`. The designer's
+  "Edit handler" opens a handler and `script3.go` inserts a v3 stub; the
+  designer's `BeforeSave` hook (`rewriteSidecar`) names unnamed `call`
+  actions and appends a stub for every call handler. Legacy v2 sidecars
+  (`page.Bind`/`page.Node`) are detected by `isV3Sidecar` and left unchanged
+  — the page stays data-only rather than mixing v2 and v3 text. The scene3
+  host carries the v2 event surface (`hoverIn`/`hoverOut` with `x`/`y`,
+  `itemTapped`/`itemSelected` with `item`/`value`, form `cancelled` among
+  them); handler `open`/`play` actions default to the event item and
+  `navigate` resolves against the page base. Node handles expose
+  `type/name/prop/props/place/children/parent/setName/setPlace/setRows/setCell`,
+  and `page()` adds `find/root/title` beside `node/values`. Props containing
+  `${...}` are bindings evaluated against state after every run (`${count}`
+  reads `state.count`; exact expressions keep raw number/bool values).
+  `node().on(event, handler)` / `off(event)` register named entry points
+  dynamically (handler names, never closures). tie-browser declares the pure
+  `scene.parse`/`scene.encode`/`scene.new` helpers over the data-only Doc
+  (`sceneDecls` in `scenehelpers.go`; `scene.encode` takes `any` because
+  risor rc.3's checker recurses on the recursive Doc type as a host-function
+  argument).
 - **Thumbnails**: `saveThumbnail` renders a clone of the saved document
   offscreen off the UI thread (bounded wait for async assets, `recover` around
   the software painter) and serializes thumbnail writes in the tie store.

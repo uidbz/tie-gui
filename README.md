@@ -18,7 +18,7 @@ These clients are how you browse, view, play, and organize that data.
 | **tie-audio** | Tag-driven audio player for tie collections. |
 | **tie-browser** | Point-and-click scene browser: declarative pages, tie media components, and an in-place visual designer (F4). |
 
-All four are built on the [Fyne](https://fyne.io) toolkit and run on Linux,
+All five are built on the [Fyne](https://fyne.io) toolkit and run on Linux,
 Windows, macOS, and Android.
 
 ## Repository layout
@@ -83,7 +83,7 @@ go test ./...
 > **not** work — the `replace` directive points into the git submodule,
 > which module-proxy downloads do not contain. Build from a clone as above.
 
-To install all four apps into `$GOBIN` and register them with the desktop
+To install all five apps into `$GOBIN` and register them with the desktop
 environment's application launcher:
 
 ```sh
@@ -149,11 +149,15 @@ tie-browser -home tie:/scenes/house/living-room
 ```
 
 Declarative scene pages stored in a tie collection: x/y hotspots, layout
-containers, `tie.*` media components, optional sidecar Risor scripts, and an
-in-place designer (**F4** or the pencil). Saving versions `scene.json`, indexes
-the scene's media (`member-of`) and links (`links-to`), and refreshes its
-thumbnail. Scenes live in directories such as `tie:/scenes/house/living-room/`
-with `scene.json`, optional `page.risor`, and `thumbnail.png`.
+containers, `tie.*` media components, optional Risor v3 sidecar page programs,
+and an in-place designer (**F4** or the pencil). Sidecars use exported entry
+points, data actions, state bindings (`${...}`), named dynamic listeners and
+the `scene.parse/encode/new` helpers; the v2 scripting API is deliberately not
+supported. Saving versions `scene.json`, indexes the scene's media
+(`member-of`) and links (`links-to`), and refreshes its thumbnail. Scenes live
+in directories such as `tie:/scenes/house/living-room/` with `scene.json`,
+optional `page.risor`, and `thumbnail.png`. See
+[cmd/tie-browser/README.md](cmd/tie-browser/README.md).
 
 ### tie-audio — music in tie
 

@@ -5,15 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"strings"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 	"github.com/uidbz/tie/client"
 
 	"github.com/uidbz/fynerisor/browser"
-	"github.com/uidbz/fynerisor/gui"
+	"github.com/uidbz/fynerisor/gui/scene3"
 	"github.com/uidbz/fynerisor/scene"
 	tiestore "github.com/uidbz/fynerisor/scene/store/tie"
 )
@@ -78,21 +80,34 @@ func TestRenderHomeScene(t *testing.T) {
 	w.Resize(fyne.NewSize(900, 600))
 	tb := newTieBrowser(a, w, tc, store)
 	tb.setHome(home)
+	page := waitSceneInit(t, tb)
+	obj, ok := page.View().LiveObject("title")
+	if !ok {
+		t.Fatal("welcome scene has no live title label")
+	}
+	if got := obj.(*widget.Label).Text; got != "tie-browser" {
+		t.Fatalf("welcome title = %q", got)
+	}
+}
+
+// waitSceneInit waits for the navigation goroutine to mount a scene and its
+// v3 init entry point to finish.
+func waitSceneInit(t *testing.T, tb *TieBrowser) *scene3.Page {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if tb.browser.CurrentPage() != nil {
-			st, err := tb.window.State()
-			if st == gui.StateReady {
-				return
-			}
-			if st == gui.StateFailed {
-				t.Fatalf("scene script failed: %v", err)
+		page, done := tb.currentScene()
+		if page != nil && done != nil {
+			select {
+			case <-done:
+				return page
+			default:
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
-	st, err := tb.window.State()
-	t.Fatalf("scene did not become ready: %s %v page=%v", st, err, tb.browser.CurrentPage())
+	t.Fatalf("scene did not finish init (page=%v)", tb.browser.CurrentPage())
+	return nil
 }
 
 // TestRenderSceneShowsContentWithoutScript is the end-to-end regression for
@@ -131,6 +146,7 @@ func TestRenderSceneShowsContentWithoutScript(t *testing.T) {
 	if err := tb.renderScene(tb.browser, p); err != nil {
 		t.Fatal(err)
 	}
+	waitSceneInit(t, tb)
 	if len(tb.window.GetContentContainer().Objects) == 0 {
 		t.Fatal("render failed but left no content")
 	}
@@ -149,6 +165,397 @@ func TestRenderSceneShowsContentWithoutScript(t *testing.T) {
 		}
 	}
 	t.Fatal("scene node painted no pixels")
+}
+
+// TestRenderSceneRunsV3Script drives a real v3 sidecar: init's data action
+// must land on the live label after the page is mounted.
+func TestRenderSceneRunsV3Script(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := test.NewWindow(nil)
+	w.Resize(fyne.NewSize(400, 300))
+
+	cfg := client.TestingConfig()
+	tc := client.NewTieClient(cfg)
+	tb := newTieBrowser(a, w, tc, tiestore.New(tc))
+
+	doc := &scene.Document{
+		Format: scene.Format,
+		Root: &scene.Node{
+			ID: "root", Type: "vbox",
+			Children: []*scene.Node{
+				{ID: "title", Type: "label", Props: map[string]any{"text": "before"}},
+				{ID: "go", Type: "button", Props: map[string]any{"text": "Go"},
+					On: map[string][]scene.Action{
+						"tapped": {{Do: "call", Handler: "on_go"}},
+					}},
+			},
+		},
+	}
+	body, err := scene.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := []byte(`
+export const init = (doc: Doc, state: State): Outcome => ({
+    state: {count: 0},
+    actions: [{do: "set", node: "title", prop: "text", value: "count 0"}]
+});
+
+export const on_go = (doc: Doc, state: State, ev: Event): Outcome => ({
+    state: {count: state.count + 1},
+    actions: [{do: "set", node: "title", prop: "text", value: "count " + string(state.count + 1)}]
+});
+`)
+	p := &browser.Page{
+		URL: "tie:/scenes/test", Kind: browser.KindScene, Body: body, Version: "v1",
+		Writable: true, Script: script,
+	}
+	if err := tb.renderScene(tb.browser, p); err != nil {
+		t.Fatal(err)
+	}
+	page := waitSceneInit(t, tb)
+	obj, ok := page.View().LiveObject("title")
+	if !ok {
+		t.Fatal("no live title label")
+	}
+	if got := obj.(*widget.Label).Text; got != "count 0" {
+		t.Fatalf("title = %q, want the v3 init action result", got)
+	}
+
+	// The document's own call action must reach the exported v3 entry point,
+	// and the host-owned state must survive between runs.
+	button, ok := page.View().LiveObject("go")
+	if !ok {
+		t.Fatal("no live Go button")
+	}
+	test.Tap(button.(*widget.Button))
+	page.Flush()
+	if got := obj.(*widget.Label).Text; got != "count 1" {
+		t.Fatalf("title = %q after tap, want the v3 handler result", got)
+	}
+	state, _ := page.State().(map[string]any)
+	if got := fmt.Sprint(state["count"]); got != "1" {
+		t.Fatalf("state = %#v, want count 1", page.State())
+	}
+}
+
+// TestRenderSceneItemAndHoverEvents covers the v2-parity event kinds from the
+// tie component and hotspot surfaces: item payloads and pointer positions
+// reach the v3 entry point.
+func TestRenderSceneItemAndHoverEvents(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := test.NewWindow(nil)
+	w.Resize(fyne.NewSize(400, 300))
+
+	cfg := client.TestingConfig()
+	tc := client.NewTieClient(cfg)
+	tb := newTieBrowser(a, w, tc, tiestore.New(tc))
+
+	doc := &scene.Document{
+		Format: scene.Format,
+		Root: &scene.Node{
+			ID: "root", Type: "vbox",
+			Children: []*scene.Node{{
+				ID: "echo", Type: "label", Props: map[string]any{"text": "-"},
+			}},
+		},
+	}
+	body, err := scene.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := []byte(`
+export const onItem = (doc: Doc, state: State, ev: Event): Outcome => ({
+    state: state,
+    actions: [{do: "set", node: "echo", prop: "text",
+               value: "item:" + string(ev.item ?? "")}]
+});
+
+export const onHover = (doc: Doc, state: State, ev: Event): Outcome => ({
+    state: state,
+    actions: [{do: "set", node: "echo", prop: "text",
+               value: "hover:" + string(ev.x ?? 0)}]
+});
+`)
+	p := &browser.Page{
+		URL: "tie:/scenes/test", Kind: browser.KindScene, Body: body, Version: "v1",
+		Writable: true, Script: script,
+	}
+	if err := tb.renderScene(tb.browser, p); err != nil {
+		t.Fatal(err)
+	}
+	page := waitSceneInit(t, tb)
+	obj, ok := page.View().LiveObject("echo")
+	if !ok {
+		t.Fatal("no live echo label")
+	}
+	echo := obj.(*widget.Label)
+
+	page.Call("onItem", map[string]any{
+		"id": "gallery", "event": "itemTapped", "item": "hash123", "value": "Photo",
+	})
+	page.Flush()
+	if echo.Text != "item:hash123" {
+		t.Fatalf("echo = %q after itemTapped, want item:hash123", echo.Text)
+	}
+
+	page.Call("onHover", map[string]any{
+		"id": "door", "event": "hoverIn", "x": float32(12.5), "y": float32(3),
+	})
+	page.Flush()
+	if echo.Text != "hover:12.5" {
+		t.Fatalf("echo = %q after hoverIn, want hover:12.5", echo.Text)
+	}
+}
+
+// TestRenderSceneBindings covers the ${...} property bindings: they resolve
+// against the v3 state after init and after every handler.
+func TestRenderSceneBindings(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := test.NewWindow(nil)
+	w.Resize(fyne.NewSize(400, 300))
+
+	cfg := client.TestingConfig()
+	tc := client.NewTieClient(cfg)
+	tb := newTieBrowser(a, w, tc, tiestore.New(tc))
+
+	doc := &scene.Document{
+		Format: scene.Format,
+		Root: &scene.Node{
+			ID: "root", Type: "vbox",
+			Children: []*scene.Node{{
+				ID: "count", Type: "label",
+				Props: map[string]any{"text": "count: ${count}"},
+			}},
+		},
+	}
+	body, err := scene.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := []byte(`
+export const init = (doc: Doc, state: State): Outcome => ({
+    state: {count: 1},
+    actions: []
+});
+
+export const inc = (doc: Doc, state: State, ev: Event): Outcome => ({
+    state: {count: state.count + 1},
+    actions: []
+});
+`)
+	p := &browser.Page{
+		URL: "tie:/scenes/test", Kind: browser.KindScene, Body: body, Version: "v1",
+		Writable: true, Script: script,
+	}
+	if err := tb.renderScene(tb.browser, p); err != nil {
+		t.Fatal(err)
+	}
+	page := waitSceneInit(t, tb)
+	obj, ok := page.View().LiveObject("count")
+	if !ok {
+		t.Fatal("no live count label")
+	}
+	label := obj.(*widget.Label)
+	if label.Text != "count: 1" {
+		t.Fatalf("label = %q after init", label.Text)
+	}
+	page.Call("inc", map[string]any{"id": "root", "event": "tapped"})
+	page.Flush()
+	if label.Text != "count: 2" {
+		t.Fatalf("label = %q after inc", label.Text)
+	}
+}
+
+// TestRenderSceneHelpers covers the scene.parse/encode/new host functions.
+func TestRenderSceneHelpers(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := test.NewWindow(nil)
+	w.Resize(fyne.NewSize(400, 300))
+
+	cfg := client.TestingConfig()
+	tc := client.NewTieClient(cfg)
+	tb := newTieBrowser(a, w, tc, tiestore.New(tc))
+
+	doc := &scene.Document{
+		Format: scene.Format,
+		Root: &scene.Node{
+			ID: "root", Type: "vbox",
+			Children: []*scene.Node{{
+				ID: "echo", Type: "label", Props: map[string]any{"text": "-"},
+			}},
+		},
+	}
+	body, err := scene.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := []byte(`
+export const probe = (doc: Doc, state: State): Outcome => {
+    const blank = scene.new();
+    const text = scene.encode(blank);
+    const parsed = scene.parse(text);
+    ({state: state, actions: [{do: "set", node: "echo", prop: "text",
+      value: parsed.title ?? "none"}]})
+};
+`)
+	p := &browser.Page{
+		URL: "tie:/scenes/test", Kind: browser.KindScene, Body: body, Version: "v1",
+		Writable: true, Script: script,
+	}
+	if err := tb.renderScene(tb.browser, p); err != nil {
+		t.Fatal(err)
+	}
+	page := waitSceneInit(t, tb)
+	page.Call("probe", map[string]any{"id": "root", "event": "tapped"})
+	page.Flush()
+	obj, ok := page.View().LiveObject("echo")
+	if !ok {
+		t.Fatal("no live echo label")
+	}
+	if got := obj.(*widget.Label).Text; got != "Untitled scene" {
+		t.Fatalf("echo = %q, want the scene.new/encode/parse round trip", got)
+	}
+}
+
+// TestRenderSceneRejectsV2Script pins the migration contract: a v2 page
+// script is not executed. The page renders data-only and the v2 text never
+// reaches the widget.
+func TestRenderSceneRejectsV2Script(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := test.NewWindow(nil)
+	w.Resize(fyne.NewSize(400, 300))
+
+	cfg := client.TestingConfig()
+	tc := client.NewTieClient(cfg)
+	tb := newTieBrowser(a, w, tc, tiestore.New(tc))
+
+	doc := &scene.Document{
+		Format: scene.Format,
+		Root: &scene.Node{
+			ID: "root", Type: "vbox",
+			Children: []*scene.Node{{
+				ID: "title", Type: "label", Props: map[string]any{"text": "data only"},
+			}},
+		},
+	}
+	body, err := scene.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := []byte(`
+let on_title_tapped = (evt) => {
+    page.Node("title").SetText("v2 ran")
+}
+page.Bind({on_title_tapped})
+`)
+	p := &browser.Page{
+		URL: "tie:/scenes/test", Kind: browser.KindScene, Body: body, Version: "v1",
+		Writable: true, Script: script,
+	}
+	if err := tb.renderScene(tb.browser, p); err != nil {
+		t.Fatal(err)
+	}
+	page := waitSceneInit(t, tb)
+	obj, ok := page.View().LiveObject("title")
+	if !ok {
+		t.Fatal("no live title label")
+	}
+	if got := obj.(*widget.Label).Text; got != "data only" {
+		t.Fatalf("title = %q; a v2 script must not run", got)
+	}
+	if entries := page.Entries(); len(entries) != 1 || entries[0].Name != "_noop" {
+		t.Fatalf("fallback entries = %v, want the data-only program", entries)
+	}
+}
+
+func TestFillV3Handlers(t *testing.T) {
+	doc := &scene.Document{
+		Format: scene.Format,
+		Root: &scene.Node{ID: "root", Type: "vbox", Children: []*scene.Node{
+			{ID: "table-cell", Type: "label", On: map[string][]scene.Action{
+				"tapped": {{Do: "call"}},
+			}},
+			{ID: "table", Type: "table", On: map[string][]scene.Action{
+				"cellTapped": {{Do: "call"}, {Do: "call", Handler: "custom"}},
+			}},
+		}},
+	}
+	names, changed := fillV3Handlers(doc)
+	if !changed {
+		t.Fatal("expected unnamed call actions to be named")
+	}
+	want := []string{"on_table_cell_tapped", "on_table_cell_tapped_2", "custom"}
+	if len(names) != len(want) {
+		t.Fatalf("names = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("names = %v, want %v", names, want)
+		}
+	}
+	if got := doc.Root.Children[0].On["tapped"][0].Handler; got != "on_table_cell_tapped" {
+		t.Errorf("first handler = %q", got)
+	}
+	if got := doc.Root.Children[1].On["cellTapped"][0].Handler; got != "on_table_cell_tapped_2" {
+		t.Errorf("collision handler = %q", got)
+	}
+	if got := v3HandlerName("table", "cellTapped"); got != "on_table_cell_tapped" {
+		t.Errorf("v3HandlerName = %q", got)
+	}
+}
+
+func TestEnsureV3Stubs(t *testing.T) {
+	src := v3HandlerStub("on_a_tapped")
+	out, added := ensureV3Stubs(src, []string{"on_a_tapped", "on_b_tapped"})
+	if !added {
+		t.Fatal("expected a missing handler stub")
+	}
+	if !hasV3Export(out, "on_a_tapped") || !hasV3Export(out, "on_b_tapped") {
+		t.Fatalf("stubs missing:\n%s", out)
+	}
+	if strings.Count(out, "export const on_a_tapped") != 1 {
+		t.Fatalf("existing handler duplicated:\n%s", out)
+	}
+	if _, added := ensureV3Stubs(out, []string{"on_a_tapped", "on_b_tapped"}); added {
+		t.Fatal("second pass added a stub for an existing handler")
+	}
+
+	// The generated stubs must compile against the host's v3 contract.
+	a := test.NewApp()
+	defer a.Quit()
+	page, err := scene3.New([]byte(`{"format":"fynerisor.scene/1","root":{"id":"root","type":"label"}}`),
+		out, scene3.Config{
+			Version: sceneSpecVersion, StateText: sceneStateText,
+			InitialState: map[string]any{},
+		})
+	if err != nil {
+		t.Fatalf("generated stubs do not compile: %v", err)
+	}
+	page.Close()
+}
+
+func TestIsV3Sidecar(t *testing.T) {
+	cases := []struct {
+		src  string
+		want bool
+	}{
+		{"", true},
+		{"// scratch\n", true},
+		{"export const init = (doc: Doc, state: State): Outcome => ({state: state, actions: []});", true},
+		{"let n = 0\npage.Bind({})\n", false},
+		{"page.Node(\"title\").SetText(\"x\")\n", false},
+	}
+	for _, c := range cases {
+		if got := isV3Sidecar(c.src); got != c.want {
+			t.Errorf("isV3Sidecar(%q) = %v, want %v", c.src, got, c.want)
+		}
+	}
 }
 
 func TestSplitQuery(t *testing.T) {
