@@ -19,7 +19,7 @@ import (
 // pickAsset implements designer.Options.AssetPick. Media properties get a
 // thumbnail grid over a tag query; scene references get a path entry.
 func (t *TieBrowser) pickAsset(kind scene.PropKind, current string, done func(string, bool)) {
-	if t.window == nil || t.window.FyneWindow == nil {
+	if t.window == nil || t.window.NativeWindow() == nil {
 		done("", false)
 		return
 	}
@@ -47,7 +47,7 @@ func (t *TieBrowser) pickSceneRef(current string, done func(string, bool)) {
 		done(ref, true)
 	})
 	dlg = dialog.NewCustom("Pick a scene", "Cancel", container.NewBorder(nil, nil, nil, ok,
-		container.NewVBox(widget.NewLabel("Scene directory path"), entry)), t.window.FyneWindow)
+		container.NewVBox(widget.NewLabel("Scene directory path"), entry)), t.window.NativeWindow())
 	dlg.Resize(fyne.NewSize(520, 180))
 	dlg.Show()
 }
@@ -151,7 +151,7 @@ func (t *TieBrowser) pickMedia(current string, done func(string, bool)) {
 		nil, nil, nil,
 		container.NewScroll(gw),
 	)
-	dlg = dialog.NewCustom("Pick tie media", "Cancel", content, t.window.FyneWindow)
+	dlg = dialog.NewCustom("Pick tie media", "Cancel", content, t.window.NativeWindow())
 	dlg.Resize(fyne.NewSize(760, 520))
 	dlg.Show()
 }

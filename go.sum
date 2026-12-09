@@ -212,6 +212,8 @@ github.com/uidbz/fyne-addons v0.1.4-0.20261113121242-20d000e59ca6 h1:KwnWEg0ynXW
 github.com/uidbz/fyne-addons v0.1.4-0.20261113121242-20d000e59ca6/go.mod h1:NFAbNx+5hhA0s15jmCja9Qbp8aay1JuKk0si3ipU+18=
 github.com/uidbz/fynerisor v0.17.1-0.20261205221528-c4e9305b4a0d h1:ur9cbF4XYwwvkV7hFZdtD+SiLssqsquPUapJAXYoQ6Y=
 github.com/uidbz/fynerisor v0.17.1-0.20261205221528-c4e9305b4a0d/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
+github.com/uidbz/fynerisor v0.17.1-0.20261209150910-4e97c5d0ab75 h1:tSWDstBUeDrY2kRlVQzztFgvWYyStZs9CJnCHIPZuO8=
+github.com/uidbz/fynerisor v0.17.1-0.20261209150910-4e97c5d0ab75/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/pwplay v0.3.1 h1:WlewxF57j3aasKf0EkCsBKlSyqYU11p2uc0lgOgXYHY=
 github.com/uidbz/pwplay v0.3.1/go.mod h1:xf0+TnsU08sOIEK/ezCUtjYYdp73S6uNJuuhmupAvic=
 github.com/uidbz/tie v0.9.0 h1:zPfNlAM2wxKRuYLJ9op4MtdjNQ+EVbpuuyITsRB4IeA=

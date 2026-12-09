@@ -16,7 +16,9 @@ import (
 
 	"github.com/uidbz/fynerisor/browser"
 	"github.com/uidbz/fynerisor/gui/scene3"
+	"github.com/uidbz/fynerisor/gui/scene3/hostkit"
 	"github.com/uidbz/fynerisor/scene"
+	"github.com/uidbz/fynerisor/scene/handlers"
 	tiestore "github.com/uidbz/fynerisor/scene/store/tie"
 )
 
@@ -486,7 +488,7 @@ func TestFillV3Handlers(t *testing.T) {
 			}},
 		}},
 	}
-	names, changed := fillV3Handlers(doc)
+	names, changed := handlers.V3FillHandlers(doc)
 	if !changed {
 		t.Fatal("expected unnamed call actions to be named")
 	}
@@ -505,24 +507,24 @@ func TestFillV3Handlers(t *testing.T) {
 	if got := doc.Root.Children[1].On["cellTapped"][0].Handler; got != "on_table_cell_tapped_2" {
 		t.Errorf("collision handler = %q", got)
 	}
-	if got := v3HandlerName("table", "cellTapped"); got != "on_table_cell_tapped" {
+	if got := handlers.HandlerName("table", "cellTapped"); got != "on_table_cell_tapped" {
 		t.Errorf("v3HandlerName = %q", got)
 	}
 }
 
 func TestEnsureV3Stubs(t *testing.T) {
-	src := v3HandlerStub("on_a_tapped")
-	out, added := ensureV3Stubs(src, []string{"on_a_tapped", "on_b_tapped"})
+	src := handlers.V3HandlerStub("on_a_tapped")
+	out, added := handlers.V3EnsureStubs(src, []string{"on_a_tapped", "on_b_tapped"})
 	if !added {
 		t.Fatal("expected a missing handler stub")
 	}
-	if !hasV3Export(out, "on_a_tapped") || !hasV3Export(out, "on_b_tapped") {
+	if !handlers.V3HasExport(out, "on_a_tapped") || !handlers.V3HasExport(out, "on_b_tapped") {
 		t.Fatalf("stubs missing:\n%s", out)
 	}
 	if strings.Count(out, "export const on_a_tapped") != 1 {
 		t.Fatalf("existing handler duplicated:\n%s", out)
 	}
-	if _, added := ensureV3Stubs(out, []string{"on_a_tapped", "on_b_tapped"}); added {
+	if _, added := handlers.V3EnsureStubs(out, []string{"on_a_tapped", "on_b_tapped"}); added {
 		t.Fatal("second pass added a stub for an existing handler")
 	}
 
@@ -531,7 +533,7 @@ func TestEnsureV3Stubs(t *testing.T) {
 	defer a.Quit()
 	page, err := scene3.New([]byte(`{"format":"fynerisor.scene/1","root":{"id":"root","type":"label"}}`),
 		out, scene3.Config{
-			Version: sceneSpecVersion, StateText: sceneStateText,
+			Version: hostkit.DefaultKernelVersion, StateText: hostkit.DefaultStateText,
 			InitialState: map[string]any{},
 		})
 	if err != nil {
@@ -552,7 +554,7 @@ func TestIsV3Sidecar(t *testing.T) {
 		{"page.Node(\"title\").SetText(\"x\")\n", false},
 	}
 	for _, c := range cases {
-		if got := isV3Sidecar(c.src); got != c.want {
+		if got := handlers.V3IsSidecar(c.src); got != c.want {
 			t.Errorf("isV3Sidecar(%q) = %v, want %v", c.src, got, c.want)
 		}
 	}

@@ -35,10 +35,11 @@ import (
 
 	"github.com/uidbz/fynerisor/browser"
 	"github.com/uidbz/fynerisor/designer"
-	"github.com/uidbz/fynerisor/gui"
 	"github.com/uidbz/fynerisor/gui/guithread"
 	"github.com/uidbz/fynerisor/gui/scene3"
+	"github.com/uidbz/fynerisor/gui/scene3/hostkit"
 	"github.com/uidbz/fynerisor/scene"
+	"github.com/uidbz/fynerisor/scene/handlers"
 	"github.com/uidbz/fynerisor/scene/render"
 	renderbuiltin "github.com/uidbz/fynerisor/scene/render/builtin"
 	tieassets "github.com/uidbz/fynerisor/scene/render/tie"
@@ -86,7 +87,7 @@ func main() {
 // TieBrowser is the browser host for tie scene pages.
 type TieBrowser struct {
 	fyneApp fyne.App
-	window  *gui.Window
+	window  browser.Window
 	browser *browser.Browser
 	tc      *client.TieClient
 	store   *tiestore.Store
@@ -117,9 +118,9 @@ func newTieBrowser(a fyne.App, win fyne.Window, tc *client.TieClient, store *tie
 		assets:  tieassets.New(tc),
 		reg:     reg,
 	}
-	// The browser shell needs fynerisor's window wrapper for its chrome; no
-	// v2 script ever runs on it (scene3 owns every page).
-	t.window = gui.NewWindow(win)
+	// The browser shell only needs a Fyne window: no v2 script ever runs on
+	// it (scene3 owns every page).
+	t.window = browser.NewNativeWindow(win)
 	t.browser = browser.New(t.window, browser.Config{
 		MenuProvider: tieMenu{t},
 		LoadPage:     t.loadPage,
@@ -202,19 +203,13 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 	if err != nil {
 		return err
 	}
-	cfg := scene3.Config{
-		Version:   sceneSpecVersion,
-		StateText: sceneStateText,
-		// A scene is arbitrary data, so the host cannot know a page's state
-		// fields. An open record is the browser-wide state contract; a page
-		// keeps whatever keys it needs in it between events.
-		InitialState: map[string]any{},
-		Registry:     t.reg, Assets: t.assets,
+	cfg := hostkit.Config{
+		Registry: t.reg, Assets: t.assets,
 		Embed:     &render.StoreResolver{Store: t.store},
 		Base:      p.URL,
 		Navigator: tieNav{t}, Opener: tieOpener{t},
 		Status: br.SetStatus,
-		Decls:  sceneDecls(),
+		Decls:  hostkit.DocDecls(),
 	}
 
 	banner := ""
@@ -243,38 +238,28 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 		content.Refresh()
 	}
 
-	script := string(p.Script)
-	if p.ScriptErr != nil {
-		log.Printf("tie-browser: sidecar script %s: %v", p.URL, p.ScriptErr)
-		br.SetStatus("Scene script unavailable: " + p.ScriptErr.Error())
-		addBanner("Scene script unavailable: " + shortError(p.ScriptErr))
-		script = ""
-	}
-	if strings.TrimSpace(script) == "" {
-		script = sceneDataOnlyScript
-	}
-
-	// Mount the data-only/v3 page before Init runs. A sidecar that does not
-	// compile on Risor v3 (including every old v2 page script) is reported and
-	// replaced by the data-only program: a broken script must not blank the
-	// page, and tie-browser deliberately has no v2 fallback.
-	page, initDone, err := scene3.Open(p.Body, script, cfg, nil, mount)
+	// Hostkit owns the standard lifecycle: metadata, data-only fallback,
+	// compile diagnostics and the init goroutine. tie-browser deliberately has
+	// no classic v2 fallback; a page asking for it renders data-only.
+	live, err := hostkit.Open(hostkit.Request{
+		URL:       p.URL,
+		Document:  p.Body,
+		Script:    p.Script,
+		ScriptErr: p.ScriptErr,
+		Config:    cfg,
+	}, mount)
 	if err != nil {
-		log.Printf("tie-browser: Risor v3 sidecar %s: %v", p.URL, err)
-		br.SetStatus("Scene script is not a Risor v3 page: " + shortError(err))
-		addBanner("Scene script is not a Risor v3 page: " + shortError(err))
-		page, initDone, err = scene3.Open(p.Body, sceneDataOnlyScript, cfg, nil, mount)
-		if err != nil {
-			return err
-		}
+		return err
+	}
+	if live.Diagnostic != nil {
+		addBanner("Scene script unavailable: " + shortError(live.Diagnostic))
 	}
 	var disposeOnce sync.Once
 	p.Dispose = func() {
 		disposeOnce.Do(func() {
-			page.Close()
-			page.View().Destroy()
+			live.Close()
 			t.sceneMu.Lock()
-			if t.scenePage == page {
+			if t.scenePage == live.Page {
 				t.scenePage = nil
 				t.sceneInit = nil
 			}
@@ -282,8 +267,8 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 		})
 	}
 	t.sceneMu.Lock()
-	t.scenePage = page
-	t.sceneInit = initDone
+	t.scenePage = live.Page
+	t.sceneInit = live.InitDone
 	t.sceneMu.Unlock()
 	return nil
 }
@@ -408,7 +393,7 @@ func (e *tieEditor) Open(p *browser.Page, br *browser.Browser) fyne.CanvasObject
 		Store:     e.app.store,
 		Ref:       p.URL,
 		Version:   p.Version,
-		Window:    br.Window().FyneWindow,
+		Window:    br.Window().NativeWindow(),
 		Navigator: tieNav{e.app}, Opener: tieOpener{e.app},
 		Status: br.SetStatus,
 		OnDirty: func(dirty bool) {
@@ -554,8 +539,8 @@ func (t *TieBrowser) editScriptFor(handler string) {
 		name = tiestore.DefaultScriptName
 	}
 	src := string(p.Script)
-	if handler != "" && !hasV3Export(src, handler) {
-		src = v3HandlerStub(handler) + src
+	if handler != "" && !handlers.V3HasExport(src, handler) {
+		src = handlers.V3HandlerStub(handler) + src
 	}
 	entry := widget.NewMultiLineEntry()
 	entry.SetText(src)
@@ -572,7 +557,7 @@ func (t *TieBrowser) editScriptFor(handler string) {
 			return
 		}
 		go t.saveScript(p.URL, doc, name, entry.Text, version, reload)
-	}, t.window.FyneWindow)
+	}, t.window.NativeWindow())
 	d.Resize(fyne.NewSize(820, 620))
 	d.Show()
 }
@@ -589,7 +574,7 @@ func (t *TieBrowser) rewriteSidecar(doc *scene.Document) (bool, error) {
 	if p == nil || p.Kind != browser.KindScene {
 		return false, nil
 	}
-	names, changed := fillV3Handlers(doc)
+	names, changed := handlers.V3FillHandlers(doc)
 	if doc.Script == "" {
 		return changed, nil
 	}
@@ -599,11 +584,11 @@ func (t *TieBrowser) rewriteSidecar(doc *scene.Document) (bool, error) {
 		return changed, nil
 	}
 	src := string(p.Script)
-	if !isV3Sidecar(src) {
+	if !handlers.V3IsSidecar(src) {
 		log.Printf("tie-browser: sidecar %s of %s is not a Risor v3 program; left unchanged", doc.Script, p.URL)
 		return changed, nil
 	}
-	updated, added := ensureV3Stubs(src, names)
+	updated, added := handlers.V3EnsureStubs(src, names)
 	if !added {
 		return changed, nil
 	}
@@ -694,4 +679,20 @@ func ensureHomeScene(ctx context.Context, store *tiestore.Store, home string) er
 	}
 	_, err = store.Save(ctx, ref, data, "")
 	return err
+}
+
+// shortError is the one-line form of an error for the status bar.
+func shortError(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	const max = 180
+	if len(s) > max {
+		s = s[:max] + "…"
+	}
+	return s
 }
