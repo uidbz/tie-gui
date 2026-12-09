@@ -49,6 +49,10 @@ const (
 	// KindAlbum pins an audio album (directory or archive) for offline
 	// playback; semantically a dir pin with audio semantics.
 	KindAlbum = "album"
+	// KindPlaylist pins a playlist subject: the playlist row, its entry
+	// tracks (blobs included) and their album rows, so a saved queue plays
+	// end to end offline.
+	KindPlaylist = "playlist"
 )
 
 // mediaTypeExt maps a media-type triple value to the file extension pwplay's

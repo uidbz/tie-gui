@@ -3,11 +3,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"image/color"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -25,6 +28,7 @@ import (
 	"github.com/uidbz/tie-gui/cmd/tie-fm/internal/fs"
 	"github.com/uidbz/tie-gui/cmd/tie-fm/internal/ui"
 	"github.com/uidbz/tie-gui/gallery"
+	"github.com/uidbz/tie-gui/offline"
 	"github.com/uidbz/tie-gui/tieconfig"
 	"github.com/uidbz/tie-gui/tiestyle"
 	"github.com/uidbz/tie-gui/tiethumb"
@@ -46,6 +50,84 @@ func main() {
 	tc := client.NewTieClientFor(tieCfg, tieconfig.AppCollection(tieCfg, appCfg.TieCollection, config.DefaultTieCollection))
 
 	registry := fs.NewRegistry(fs.NewLocalFS(), fs.NewTieFS(tc))
+
+	// Offline mode: the tie panes can browse a local mirror of the current
+	// collection instead of the tie server (offline package: a direct-mode
+	// .tie holding the pinned closure plus a content-addressed blob store,
+	// see docs/OFFLINE.md). The store is open in BOTH modes — online it
+	// answers the pin manifest for the context-menu download actions,
+	// offline it IS the tie backend (reads then come from the blob store).
+	offMgr := offline.NewManager(offlineDir())
+	var curStore atomic.Pointer[offline.Store]
+	// offlineOn mirrors the mode actually in effect (the thumbnailer's
+	// loader goroutines read it; appCfg is only touched on the UI
+	// goroutine).
+	var offlineOn atomic.Bool
+	currentCollection := func() string {
+		return tieconfig.AppCollection(tieCfg, appCfg.TieCollection, config.DefaultTieCollection)
+	}
+	// bindTie rebinds the registry's tie backend to the current collection:
+	// the mirror when offline mode is on (and opened), the live server
+	// otherwise. Going back online replays the edits made against the
+	// mirror (tags/ratings, favorites) to the server.
+	bindTie := func() {
+		name := currentCollection()
+		st, err := offMgr.Store(name)
+		if err != nil {
+			fmt.Println("tie-fm: offline store:", err)
+			st = nil
+		}
+		curStore.Store(st)
+		offlineOn.Store(appCfg.Offline && st != nil)
+		if appCfg.Offline && st != nil {
+			tfs := fs.NewTieFS(st.Client)
+			tfs.SetBlobs(st.Blobs)
+			registry.SetTie(tfs)
+			return
+		}
+		appCfg.Offline = false
+		live := client.NewTieClientFor(tieCfg, name)
+		registry.SetTie(fs.NewTieFS(live))
+		if st != nil && st.HasWriteback() {
+			go func() {
+				sum, err := st.ApplyWriteback(context.Background(), live)
+				if sum.Applied > 0 || err != nil {
+					fmt.Println("tie-fm: offline writeback:", sum, err)
+				}
+			}()
+		}
+	}
+	bindTie()
+	// Reclaim mirror stores of collections that left the tie config, and the
+	// blobs nothing pinned anymore (background; aborts if a store is busy).
+	go func() {
+		names := make([]string, 0, len(tieCfg.Collections))
+		for n := range tieCfg.Collections {
+			names = append(names, n)
+		}
+		removed, err := offline.GarbageCollect(offlineDir(), names)
+		if err != nil {
+			fmt.Println("tie-fm: offline gc:", err)
+		} else if removed > 0 {
+			fmt.Printf("tie-fm: offline gc: removed %d unreferenced blob(s)\n", removed)
+		}
+	}()
+	// The context-menu pin actions need the current store and, when online,
+	// a sync engine bound to the live client + filehost.
+	ui.SetOfflineHooks(
+		func() *offline.Sync {
+			st := curStore.Load()
+			if appCfg.Offline || st == nil {
+				return nil
+			}
+			t, ok := registry.For("tie:/").(*fs.TieFS)
+			if !ok {
+				return nil
+			}
+			return offline.NewSync(t.Client(), tiethumb.FileHost(t.Client()), st)
+		},
+		func() *offline.Store { return curStore.Load() },
+	)
 
 	// The MTP manager is shared: it serves the mtp: scheme (browsing/transfer)
 	// and feeds the device sidebar (detection/eject).
@@ -122,6 +204,17 @@ func main() {
 		int(galCfg.General.TileWidth),
 		nil,
 	)
+	// Offline: preview-grid thumbnails come from the local mirror + blob
+	// store (generated from the pinned originals, never uploaded).
+	previewThumb.SetLocalBlobs(func() tiethumb.BlobSource {
+		if !offlineOn.Load() {
+			return nil
+		}
+		if st := curStore.Load(); st != nil {
+			return st.Blobs
+		}
+		return nil
+	})
 	left.InitPreview(galCfg, previewThumb)
 	right.InitPreview(galCfg, previewThumb)
 
@@ -230,11 +323,11 @@ func main() {
 			return
 		}
 		tieCfg = cfg
-		registry.SetTie(fs.NewTieFS(client.NewTieClientFor(tieCfg, tieconfig.AppCollection(tieCfg, appCfg.TieCollection, config.DefaultTieCollection))))
 		appCfg.TieConfig = path
 		if err := appCfg.Save(); err != nil {
 			dialog.ShowError(err, mainWin)
 		}
+		bindTie()
 		left.Reload()
 		right.Reload()
 	}
@@ -242,20 +335,13 @@ func main() {
 	// applyTieCollection binds the named collection of the loaded tie config,
 	// persists it as tie-fm's own profile selection, and reloads both panels.
 	applyTieCollection := func(name string) {
-		registry.SetTie(fs.NewTieFS(client.NewTieClientFor(tieCfg, name)))
 		appCfg.TieCollection = name
 		if err := appCfg.Save(); err != nil {
 			dialog.ShowError(err, mainWin)
 		}
+		bindTie()
 		left.Reload()
 		right.Reload()
-	}
-
-	// currentCollection resolves the collection actually bound right now
-	// (appCfg.TieCollection may be empty on first run while a fallback
-	// profile is bound).
-	currentCollection := func() string {
-		return tieconfig.AppCollection(tieCfg, appCfg.TieCollection, config.DefaultTieCollection)
 	}
 
 	sidebar := widget.NewList(
@@ -369,6 +455,26 @@ func main() {
 	// overlay that the desktop's Alt+RightMouse resize gesture pops open (the Alt
 	// release toggles the menu). The same actions are exposed via an in-app menu
 	// button instead.
+	// "Work offline" swaps the tie panes to the pinned local mirror
+	// (bindTie); the check reflects the mode actually in effect.
+	var offlineItem *fyne.MenuItem
+	offlineItem = fyne.NewMenuItem("Work offline", func() {
+		on := !appCfg.Offline
+		if on {
+			if _, err := offMgr.Store(currentCollection()); err != nil {
+				dialog.ShowError(fmt.Errorf("offline store unavailable: %w", err), mainWin)
+				return
+			}
+		}
+		appCfg.Offline = on
+		if err := appCfg.Save(); err != nil {
+			dialog.ShowError(err, mainWin)
+		}
+		bindTie()
+		offlineItem.Checked = appCfg.Offline
+		left.Reload()
+		right.Reload()
+	})
 	appMenu := fyne.NewMenu("tie-fm",
 		fyne.NewMenuItem("Select tie config…", func() {
 			d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
@@ -402,6 +508,7 @@ func main() {
 				}
 			}, mainWin).Show()
 		}),
+		offlineItem,
 		fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("Add current location to bookmarks", func() {
 			addBookmark(mainWin, &appCfg, active.CurrentPath(), currentCollection(), sidebar)
@@ -422,6 +529,7 @@ func main() {
 			ui.ShowTerminalSettings(mainWin, &appCfg)
 		}),
 	)
+	offlineItem.Checked = appCfg.Offline
 
 	menuBtn := widget.NewButtonWithIcon("Menu", theme.MenuIcon(), nil)
 	menuBtn.Alignment = widget.ButtonAlignLeading
@@ -505,7 +613,19 @@ func main() {
 	})
 
 	mainWin.SetMaster()
+	// Release the mirror stores (the direct-mode file lock) on the way out.
+	mainWin.SetOnClosed(func() { _ = offMgr.Close() })
 	mainWin.ShowAndRun()
+}
+
+// offlineDir is tie-fm's offline root: one mirror .tie per collection plus
+// the shared blob store, under the app's config directory.
+func offlineDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		base = "."
+	}
+	return filepath.Join(base, "tie-fm", "offline")
 }
 
 // startPaths resolves the paths the two panels open on: the ones saved at the

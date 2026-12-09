@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/uidbz/tie/client"
@@ -46,18 +47,21 @@ type ProgressFunc func(ProgressEvent)
 // PinSubject pins a single subject (image, file, or archive blob): its
 // triples, its blob, and its cached thumbnail blob.
 func (s *Sync) PinSubject(ctx context.Context, uid, kind, label string, prog ProgressFunc) error {
+	s.writebackIfPending(ctx)
 	if err := s.Store.setPin(uid, kind, label); err != nil {
 		return err
 	}
 	s.mirrorTagRegistry(ctx)
-	err := s.mirrorSubject(ctx, uid, label, &syncCounter{prog: prog})
+	err := s.mirrorSubject(ctx, uid, label, map[string]bool{}, &syncCounter{prog: prog})
 	s.Store.setSyncState(uid, err)
+	s.snapshotAfter(uid, err)
 	return err
 }
 
 // PinDir pins a virtual-FS directory recursively: every descendant directory,
 // file and archive, with their blobs.
 func (s *Sync) PinDir(ctx context.Context, uid, kind, label string, prog ProgressFunc) error {
+	s.writebackIfPending(ctx)
 	if err := s.Store.setPin(uid, kind, label); err != nil {
 		return err
 	}
@@ -65,6 +69,7 @@ func (s *Sync) PinDir(ctx context.Context, uid, kind, label string, prog Progres
 	visited := map[string]bool{}
 	err := s.walkDir(ctx, uid, label, visited, &syncCounter{prog: prog})
 	s.Store.setSyncState(uid, err)
+	s.snapshotAfter(uid, err)
 	return err
 }
 
@@ -75,6 +80,24 @@ func (s *Sync) PinAlbum(ctx context.Context, uid string, isDir bool, label strin
 		return s.PinDir(ctx, uid, KindAlbum, label, prog)
 	}
 	return s.PinSubject(ctx, uid, KindAlbum, label, prog)
+}
+
+// PinPlaylist pins a playlist: the playlist row, every entry track (row +
+// blob) and each entry's parent album rows (so offline grouping and cover
+// art resolve) — but not whole albums: an album a playlist draws from stays
+// otherwise on the server. Cue-segment entries mirror the underlying image
+// blob; the cue sheet itself is not pulled (offline cue segments then play
+// like any other pin of that image).
+func (s *Sync) PinPlaylist(ctx context.Context, uid, label string, prog ProgressFunc) error {
+	s.writebackIfPending(ctx)
+	if err := s.Store.setPin(uid, KindPlaylist, label); err != nil {
+		return err
+	}
+	s.mirrorTagRegistry(ctx)
+	err := s.mirrorSubject(ctx, uid, label, map[string]bool{}, &syncCounter{prog: prog})
+	s.Store.setSyncState(uid, err)
+	s.snapshotAfter(uid, err)
+	return err
 }
 
 // syncCounter accumulates blob counts across a sync run.
@@ -103,14 +126,14 @@ func (s *Sync) walkDir(ctx context.Context, uid, label string, visited map[strin
 	if visited[string(uid)] {
 		return nil // cycle guard
 	}
-	visited[string(uid)] = true
-
+	// Mirror the directory's own row first (this marks it visited, so the
+	// guard above also covers recursion), then read its listing.
+	if err := s.mirrorSubject(ctx, string(uid), label, visited, cnt); err != nil {
+		return err
+	}
 	dir, err := client.ReadTieDirContext(ctx, s.Remote, client.DirUID(uid))
 	if err != nil {
 		return fmt.Errorf("listing %s: %w", Truncate(uid), err)
-	}
-	if err := s.mirrorSubject(ctx, string(uid), label, cnt); err != nil {
-		return err
 	}
 	for _, sub := range dir.SubDirs {
 		subLabel := lastPath(sub.Paths)
@@ -122,12 +145,12 @@ func (s *Sync) walkDir(ctx context.Context, uid, label string, visited map[strin
 		}
 	}
 	for _, f := range dir.Files {
-		if err := s.mirrorSubject(ctx, f.Uid, f.Filename, cnt); err != nil {
+		if err := s.mirrorSubject(ctx, f.Uid, f.Filename, visited, cnt); err != nil {
 			return err
 		}
 	}
 	for _, a := range dir.Archives {
-		if err := s.mirrorSubject(ctx, a.Hash, a.Filename, cnt); err != nil {
+		if err := s.mirrorSubject(ctx, a.Hash, a.Filename, visited, cnt); err != nil {
 			return err
 		}
 	}
@@ -136,7 +159,13 @@ func (s *Sync) walkDir(ctx context.Context, uid, label string, visited map[strin
 
 // mirrorSubject copies one subject's triples into the local store and
 // downloads its blob (when it has one) and its cached thumbnail blobs.
-func (s *Sync) mirrorSubject(ctx context.Context, key, label string, cnt *syncCounter) error {
+// A playlist row additionally pulls its entry tracks (and their parent
+// album rows, rows only): visited guards the recursion.
+func (s *Sync) mirrorSubject(ctx context.Context, key, label string, visited map[string]bool, cnt *syncCounter) error {
+	if visited[key] {
+		return nil
+	}
+	visited[key] = true
 	row, err := s.Remote.GetContext(ctx, key)
 	if err != nil {
 		return fmt.Errorf("mirror %s: %w", Truncate(key), err)
@@ -153,6 +182,31 @@ func (s *Sync) mirrorSubject(ctx context.Context, key, label string, cnt *syncCo
 	for _, thumb := range row.Attributes["thumbnail"] {
 		if err := s.ensureBlob(ctx, thumb, label+" (thumbnail)", cnt); err != nil {
 			return err
+		}
+	}
+	if client.IsPlaylistRow(row) {
+		for _, entry := range client.PlaylistTracks(row) {
+			h := TrackKeyFromEntry(entry)
+			if h == "" || visited[h] {
+				continue
+			}
+			if err := s.mirrorSubject(ctx, h, label, visited, cnt); err != nil {
+				return err
+			}
+			// The entry's album rows ride along (grouping + cover art
+			// offline) without pulling the album's other members.
+			track, err := s.Remote.GetContext(ctx, h)
+			if err != nil {
+				continue // best-effort: the track itself already mirrored
+			}
+			for _, parent := range track.Attributes["parent"] {
+				if parent == "" || visited[parent] {
+					continue
+				}
+				if err := s.mirrorSubject(ctx, parent, lastPath(track.Attributes["path"]), visited, cnt); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -247,6 +301,34 @@ func (s *Sync) EstimateDir(ctx context.Context, uid string) (Estimate, error) {
 	return est, nil
 }
 
+// EstimatePlaylist totals a playlist's entry blobs (deduped): the download
+// a PinPlaylist would pull.
+func (s *Sync) EstimatePlaylist(ctx context.Context, uid string) (Estimate, error) {
+	var est Estimate
+	row, err := s.Remote.GetContext(ctx, uid)
+	if err != nil {
+		return est, err
+	}
+	seen := map[string]bool{}
+	for _, entry := range client.PlaylistTracks(row) {
+		h := TrackKeyFromEntry(entry)
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		tr, err := s.Remote.GetContext(ctx, h)
+		if err != nil {
+			continue // vanished entry: pin will report it anyway
+		}
+		est.Files++
+		if sz := client.RowFirst(tr, "filesize"); sz != "" {
+			n, _ := strconv.ParseInt(sz, 10, 64)
+			est.Bytes += n
+		}
+	}
+	return est, nil
+}
+
 // Unpin removes a pin and prunes everything no remaining pin needs: mirrored
 // subjects outside the remaining pins' closures, and blobs no remaining local
 // triple references.
@@ -270,7 +352,7 @@ func (s *Sync) Unpin(ctx context.Context, uid string) error {
 
 	// Collect the removed pin's subtree (from the local store).
 	dead := map[string]bool{}
-	if pin.Kind == KindDir || pin.Kind == KindAlbum {
+	if pin.Kind == KindDir || pin.Kind == KindAlbum || pin.Kind == KindPlaylist {
 		if err := s.localClosure(ctx, uid, dead); err != nil {
 			// Not a directory (e.g. an archive album): a single-subject pin.
 			dead[uid] = true
@@ -315,7 +397,7 @@ func (s *Sync) closureOfAllPins(ctx context.Context) (map[string]bool, error) {
 	keep := map[string]bool{}
 	for _, p := range pins {
 		keep[p.UID] = true
-		if p.Kind == KindDir || p.Kind == KindAlbum {
+		if p.Kind == KindDir || p.Kind == KindAlbum || p.Kind == KindPlaylist {
 			if err := s.localClosure(ctx, p.UID, keep); err != nil {
 				continue // archive albums: the pin itself is the closure
 			}
@@ -324,7 +406,9 @@ func (s *Sync) closureOfAllPins(ctx context.Context) (map[string]bool, error) {
 	return keep, nil
 }
 
-// localClosure walks the LOCAL tree under uid, adding every key found.
+// localClosure walks the LOCAL tree under uid, adding every key found. A
+// playlist subject contributes its entry tracks and their parent rows
+// instead of a directory subtree (matching what PinPlaylist mirrors).
 func (s *Sync) localClosure(ctx context.Context, uid string, into map[string]bool) error {
 	visited := map[string]bool{}
 	var walk func(string) error
@@ -336,6 +420,20 @@ func (s *Sync) localClosure(ctx context.Context, uid string, into map[string]boo
 			return nil
 		}
 		visited[id] = true
+		if row, err := s.Store.Client.Get(id); err == nil && client.IsPlaylistRow(row) {
+			for _, entry := range client.PlaylistTracks(row) {
+				h := TrackKeyFromEntry(entry)
+				if h == "" || into[h] {
+					continue
+				}
+				into[h] = true
+				if track, err := s.Store.Client.Get(h); err == nil {
+					for _, parent := range track.Attributes["parent"] {
+						into[parent] = true
+					}
+				}
+			}
+		}
 		dir, err := client.ReadTieDirContext(ctx, s.Store.Client, client.DirUID(id))
 		if errors.Is(err, client.ErrNotFound) {
 			return nil // subject exists but is not a (readable) directory
@@ -361,24 +459,47 @@ func (s *Sync) localClosure(ctx context.Context, uid string, into map[string]boo
 	return walk(uid)
 }
 
-// pruneBlobs deletes stored blobs that no local triple references anymore.
-// The local collection is small by construction, so one Dump pass over it is
-// cheap and exact.
-func (s *Sync) pruneBlobs(_ context.Context) error {
+// collectRefs streams one collection's triples and records every blob hash
+// they reference: file/archive subjects (rows with filesize or media-type),
+// thumbnail and offline-member values, and playlist entry tracks (cue
+// fragments stripped). Shared by the unpin prune and the directory-wide GC.
+func collectRefs(tc *client.TieClient) (map[string]bool, error) {
 	refed := map[string]bool{}
-	err := s.Store.Client.DumpStream(func(t tiedb.StringTriple) error {
+	err := tc.DumpStream(func(t tiedb.StringTriple) error {
 		switch t.Value1 {
-		case "thumbnail", RelMember:
+		case "thumbnail", RelMember, "version-of":
 			refed[t.Value2] = true
 		case "filesize", "media-type":
 			refed[t.Key] = true
+		case client.RelPlaylistTrack:
+			if h := TrackKeyFromEntry(t.Value2); h != "" {
+				refed[h] = true
+			}
 		}
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	return refed, nil
+}
+
+// pruneBlobs deletes stored blobs that no local triple references anymore.
+// The local collection is small by construction, so one Dump pass over it is
+// cheap and exact.
+func (s *Sync) pruneBlobs(_ context.Context) error {
+	refed, err := collectRefs(s.Store.Client)
+	if err != nil {
 		return fmt.Errorf("offline prune scan: %w", err)
 	}
-	return filepath.WalkDir(s.Store.Blobs.Dir(), func(path string, d os.DirEntry, err error) error {
+	return removeUnreferencedBlobs(s.Store.Blobs, refed)
+}
+
+// removeUnreferencedBlobs deletes blob-store files whose hash is not in
+// refed. play/ links and partial downloads are left alone (they key off
+// blobs that still exist or are cleaned by the unpin prune).
+func removeUnreferencedBlobs(blobs *BlobStore, refed map[string]bool) error {
+	return filepath.WalkDir(blobs.Dir(), func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -390,11 +511,21 @@ func (s *Sync) pruneBlobs(_ context.Context) error {
 		if i := strings.Index(hash, "."); i > 0 {
 			hash = hash[:i] // play/ links carry an extension
 		}
-		if s.Store.Blobs.Exists(hash) && path == s.Store.Blobs.Path(hash) && !refed[hash] {
+		if blobs.Exists(hash) && path == blobs.Path(hash) && !refed[hash] {
 			os.Remove(path)
 		}
 		return nil
 	})
+}
+
+// TrackKeyFromEntry strips the cue-segment fragment from a playlist entry
+// key ("hash#cue=1000-3000" → "hash"): the blob behind every entry is the
+// bare content hash.
+func TrackKeyFromEntry(entry string) string {
+	if i := strings.Index(entry, "#"); i >= 0 {
+		return entry[:i]
+	}
+	return entry
 }
 
 func isDirRow(row client.Row) bool {

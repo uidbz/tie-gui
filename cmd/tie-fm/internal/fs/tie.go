@@ -19,10 +19,25 @@ import (
 
 // TieFS serves the tie tagging filesystem over a tie client. It implements both
 // FileSystem and TagStore.
+// BlobSource is a local content-addressed blob store — the offline package's
+// BlobStore — holding pinned tie content for offline browsing.
+type BlobSource interface {
+	Exists(hash string) bool
+	Path(hash string) string
+}
+
 type TieFS struct {
 	tc     *client.TieClient
 	tmpDir string // lazily created cache for materialized downloads
+	// blobs is the local content store when tc is an offline mirror client
+	// (offline package): pinned content is read from disk instead of the
+	// (nonexistent) filehost.
+	blobs BlobSource
 }
+
+// SetBlobs attaches the offline blob store (see TieFS.blobs). Called by the
+// app when the bound tie client is a mirror.
+func (t *TieFS) SetBlobs(blobs BlobSource) { t.blobs = blobs }
 
 func NewTieFS(tc *client.TieClient) *TieFS { return &TieFS{tc: tc} }
 
@@ -227,6 +242,24 @@ func (t *TieFS) Materialize(e Entry) (string, error) {
 	if _, err := os.Stat(dest); err == nil {
 		return dest, nil // already downloaded
 	}
+	if t.blobs != nil && t.blobs.Exists(e.Hash) {
+		// Offline mirror: the pinned blob is on disk. Copy it out so an
+		// external program never edits the shared content-addressed store.
+		src, err := os.Open(t.blobs.Path(e.Hash))
+		if err != nil {
+			return "", err
+		}
+		defer src.Close()
+		out, err := os.Create(dest)
+		if err != nil {
+			return "", err
+		}
+		defer out.Close()
+		if _, err := io.Copy(out, src); err != nil {
+			return "", err
+		}
+		return dest, nil
+	}
 	if err := t.tc.Download("", e.Hash, dest); err != nil {
 		return "", err
 	}
@@ -346,6 +379,9 @@ func writeAudioMetadata(tc *client.TieClient, hash, srcPath string) error {
 func (t *TieFS) StreamURL(e Entry) (string, error) {
 	if e.Hash == "" {
 		return "", errors.New("tie: entry has no content hash: " + e.Name)
+	}
+	if t.blobs != nil && t.blobs.Exists(e.Hash) {
+		return t.blobs.Path(e.Hash), nil // offline: play the pinned blob
 	}
 	host, err := t.tc.ResolveHost("")
 	if err != nil {

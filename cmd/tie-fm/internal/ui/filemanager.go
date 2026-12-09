@@ -1200,6 +1200,11 @@ func (fm *FileManager) contextMenuItems(e fs.Entry, row int) []*fyne.MenuItem {
 	if item := fm.extractMenuItem(e); item != nil {
 		items = append(items, item)
 	}
+	// Offline pins: download tie entries/subtrees into the local mirror,
+	// re-download or remove them again (see internal/ui/offline.go).
+	if pinItems := fm.downloadMenuItems(e); pinItems != nil {
+		items = append(items, pinItems...)
+	}
 	// Delete covers the whole selection when the clicked row is part of it
 	// (local files use os.RemoveAll; tie unlinks triples and keeps blobs).
 	if set := fm.menuSet(e); fm.canDeleteAll(set) {

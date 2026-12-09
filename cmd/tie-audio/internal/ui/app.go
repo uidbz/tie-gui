@@ -248,6 +248,9 @@ func (a *App) setOfflineMode(on bool) {
 // results, so a settings save can never tear a live client.
 func (a *App) adoptSession(s *data.Session) {
 	a.setSession(s)
+	// Tags/favorites edited against the mirror in an offline session go up
+	// now (no-op when there is nothing pending).
+	s.FlushWriteback()
 	a.browse.setSession(s)
 	a.queue.setSession(s)
 	a.covers.setSession(s)
@@ -382,6 +385,22 @@ func NewApp(win fyne.Window, session *data.Session) *App {
 	// only at construction — live sessions rebuild instead).
 	a.offMgr = offline.NewManager(offlineDir())
 	session.UseOffline(a.offMgr)
+	// Replay an earlier offline session's edits (online start) and reclaim
+	// mirror stores/blobs orphaned by removed collections.
+	session.FlushWriteback()
+	go func() {
+		tieCfg := config.LoadTieConfig(session.Cfg.TieConfig)
+		names := make([]string, 0, len(tieCfg.Collections))
+		for name := range tieCfg.Collections {
+			names = append(names, name)
+		}
+		removed, err := offline.GarbageCollect(offlineDir(), names)
+		if err != nil {
+			log.Printf("tie-audio: offline gc: %v", err)
+		} else if removed > 0 {
+			log.Printf("tie-audio: offline gc: removed %d unreferenced blob(s)", removed)
+		}
+	}()
 	a.covers = newCoverStore(session)
 	a.compact = compactForWidth(session.Cfg.Layout, a.platform, canvasWidth(win))
 

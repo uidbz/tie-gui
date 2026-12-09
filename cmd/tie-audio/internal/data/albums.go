@@ -2,9 +2,11 @@ package data
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"path"
 	"slices"
@@ -172,6 +174,25 @@ func (s *Session) PinState(uid string) (offline.Pin, bool, error) {
 		return offline.Pin{}, false, nil
 	}
 	return s.Mirror.PinFor(uid)
+}
+
+// FlushWriteback replays edits made against the mirror while offline — tags
+// and ratings on pinned subjects, tag-registry and favorite curation — onto
+// the live tie server. Best-effort and off the UI goroutine: the baseline
+// snapshot only moves when a replay succeeds, so a later online session or
+// pin sync retries. Play history is NOT replayed here — the history
+// recorder keeps its spool while offline and records to the server after
+// reconnecting.
+func (s *Session) FlushWriteback() {
+	if s.OfflineMode() || s.Mirror == nil || s.Tie == nil || !s.Mirror.HasWriteback() {
+		return
+	}
+	go func() {
+		sum, err := s.Mirror.ApplyWriteback(context.Background(), s.Tie)
+		if sum.Applied > 0 || err != nil {
+			log.Printf("tie-audio: offline writeback: %s (%v)", sum, err)
+		}
+	}()
 }
 
 // StreamURL is the direct filehost URL for a queue key (baseURL/hash, plus a

@@ -160,4 +160,42 @@ func TestOfflinePinPlaybackIntegration(t *testing.T) {
 			t.Errorf("blob %s still in the mirror after unpin", fmt.Sprintf("%.8s", tr.Hash))
 		}
 	}
+
+	// Playlists pin too: create one on the server from the fixture tracks,
+	// pin it, and check the mirror holds the playlist row, its entries and
+	// the track blobs; unpin prunes them again.
+	hashes := make([]string, 0, len(tracks))
+	for _, tr := range tracks {
+		hashes = append(hashes, tr.Hash)
+	}
+	plUID, err := online.Tie.CreatePlaylist("offline-smoke-playlist", hashes, []string{"offlinesmoke"})
+	if err != nil {
+		t.Fatalf("create playlist: %v", err)
+	}
+	if err := sync.PinPlaylist(context.Background(), plUID, "offline-smoke-playlist", func(offline.ProgressEvent) {}); err != nil {
+		t.Fatalf("pin playlist: %v", err)
+	}
+	if pin, pinned, err := online.PinState(plUID); err != nil || !pinned || !pin.Synced() {
+		t.Fatalf("playlist pin state: pinned=%v synced=%v err=%v", pinned, pin.Synced(), err)
+	}
+	row, err := online.Mirror.Client.Get(plUID)
+	if err != nil {
+		t.Fatalf("mirror playlist row: %v", err)
+	}
+	if got := client.PlaylistTracks(row); len(got) != len(hashes) {
+		t.Fatalf("mirror playlist entries = %d, want %d", len(got), len(hashes))
+	}
+	for _, h := range hashes {
+		if !online.Mirror.Blobs.Exists(h) {
+			t.Errorf("playlist track blob %.8s missing from the mirror", h)
+		}
+	}
+	if err := sync.Unpin(context.Background(), plUID); err != nil {
+		t.Fatalf("unpin playlist: %v", err)
+	}
+	for _, h := range hashes {
+		if online.Mirror.Blobs.Exists(h) {
+			t.Errorf("blob %.8s still in the mirror after playlist unpin", h)
+		}
+	}
 }

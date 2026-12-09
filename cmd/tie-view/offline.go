@@ -97,6 +97,37 @@ func newOfflineSync(ref *tieRef) *offline.Sync {
 	return offline.NewSync(tc, tieFileHost(tc), s)
 }
 
+// flushWriteback replays the offline edits (tags, ratings, favorites) made
+// against the mirror back onto the live remote. Best-effort and off the UI
+// goroutine: failures are logged, and a later pin sync or online session
+// retries (the baseline snapshot only moves when a replay succeeds).
+func flushWriteback(live *client.TieClient) {
+	s := offStore.Load()
+	if s == nil || live == nil || !s.HasWriteback() {
+		return
+	}
+	go func() {
+		sum, err := s.ApplyWriteback(context.Background(), live)
+		if sum.Applied > 0 || err != nil {
+			fmt.Println("offline writeback:", sum.String(), err)
+		}
+	}()
+}
+
+// runOfflineGC reclaims offline disk space in the background: blobs no
+// mirror references anymore and mirror stores of collections that left the
+// tie config. It aborts harmlessly if a store is busy.
+func runOfflineGC(collections []string) {
+	go func() {
+		removed, err := offline.GarbageCollect(offlineDir(), collections)
+		if err != nil {
+			fmt.Println("offline gc:", err)
+		} else if removed > 0 {
+			fmt.Printf("offline gc: removed %d unreferenced blob(s)\n", removed)
+		}
+	}()
+}
+
 // --- current tie directory (the "Download folder" target) ---------------
 
 var (

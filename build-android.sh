@@ -121,8 +121,10 @@ fi
 
 # Build the packaging tool from the fork (see header). Rebuilt on every run;
 # Go's build cache makes this a no-op when nothing changed.
+built_fyne=0
 if [ -z "${FYNE_CMD:-}" ]; then
     FYNE_CMD="$ROOT/.build/fyne"
+    built_fyne=1
     mkdir -p "$ROOT/.build"
     echo "Building fork fyne tool -> ${FYNE_CMD#$ROOT/}"
     ( cd "$ROOT/third_party/fyne" && go build -o "$FYNE_CMD" ./cmd/fyne )
@@ -131,8 +133,11 @@ if [ ! -x "$FYNE_CMD" ]; then
     echo "error: fyne tool not executable: $FYNE_CMD" >&2
     exit 1
 fi
-# The fork's dex must carry the system-bar hook; the upstream tool's does not.
-if ! "$FYNE_CMD" version 2>/dev/null | grep -q "fyne cli version: (devel)"; then
+# The fork's dex must carry the system-bar hook; the upstream tool's does
+# not. Only meaningful for an externally supplied FYNE_CMD — the default is
+# built from third_party/fyne just above. (The fork stamps a tagged pseudo-
+# version, not "(devel)", so do not match on the version value.)
+if [ "$built_fyne" = "0" ] && ! "$FYNE_CMD" version 2>/dev/null | grep -q "fyne cli version:"; then
     echo "warning: $FYNE_CMD does not look like the fork's cmd/fyne;" >&2
     echo "         Android system-bar hiding will not work in the APK." >&2
 fi

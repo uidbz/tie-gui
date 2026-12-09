@@ -153,9 +153,15 @@ func (r *Recorder) drainLogged() {
 
 // Drain pulls new records from the backend's log, spools them, and flushes
 // the spool to tie. It returns how many plays were newly recorded in tie.
+// While the live session is offline this is a no-op: the backend's log and
+// the spool are on disk, so the plays are pulled and recorded to the server
+// once the app is online again (the cursor never advanced).
 func (r *Recorder) Drain() (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if s := r.opts.Session(); s != nil && s.OfflineMode() {
+		return 0, nil
+	}
 	pullErr := r.pull()
 	n, flushErr := r.flush()
 	return n, errors.Join(pullErr, flushErr)

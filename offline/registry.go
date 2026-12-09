@@ -44,6 +44,16 @@ func acquireStore(dir, collection string) (*Store, error) {
 	return s, nil
 }
 
+// storeOpen reports whether a store for (dir, collection) is currently open
+// in this process (registered). GC uses it to never delete an open store's
+// file.
+func storeOpen(dir, collection string) bool {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	_, ok := registry[storeKey{dir, collection}]
+	return ok
+}
+
 // releaseStore drops one reference; the store is closed at the last one.
 func releaseStore(dir, collection string) error {
 	registryMu.Lock()

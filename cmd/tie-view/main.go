@@ -88,7 +88,17 @@ func main() {
 	} else if myApp.Preferences().Bool(prefOffline) {
 		offlineOn.Store(true)
 		tieClient.swap(offStore.Load().Client)
+	} else {
+		// Edits made offline in an earlier run go up now.
+		flushWriteback(tieClient.get())
 	}
+	// Reclaim blobs and mirror stores orphaned by removed/renamed
+	// collections (background; aborts if a store is busy).
+	colNames := make([]string, 0, len(tieConfig.Collections))
+	for name := range tieConfig.Collections {
+		colNames = append(colNames, name)
+	}
+	runOfflineGC(colNames)
 
 	tagger := newImageTagger(myWindow, tieClient)
 	// taggerOverlay is a persistent border container that anchors the tag
@@ -345,7 +355,9 @@ func main() {
 		if offlineOn.Load() {
 			tieClient.swap(offStore.Load().Client)
 		} else {
-			tieClient.swap(client.NewTieClientFor(cfg, name))
+			live := client.NewTieClientFor(cfg, name)
+			tieClient.swap(live)
+			flushWriteback(live)
 		}
 		galleryGen.Add(1) // supersede every in-flight gallery fetch
 		fsTree.reset()    // drop cached listings/readers of the old collection
@@ -372,7 +384,10 @@ func main() {
 			}
 			tieClient.swap(s.Client)
 		} else {
-			tieClient.swap(client.NewTieClientFor(tieConfig, activeName))
+			live := client.NewTieClientFor(tieConfig, activeName)
+			tieClient.swap(live)
+			// Tags/ratings made against the mirror go up now.
+			flushWriteback(live)
 		}
 		offlineOn.Store(on)
 		myApp.Preferences().SetBool(prefOffline, on)

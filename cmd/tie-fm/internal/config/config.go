@@ -117,6 +117,9 @@ type Config struct {
 	// chosen yet": DefaultTieCollection is preferred at startup, then the tie
 	// config's DefaultCollection.
 	TieCollection string
+	// Offline starts the app in offline mode: the tie panes browse the local
+	// pinned mirror (see docs/OFFLINE.md) instead of the tie server.
+	Offline bool
 	// Bookmarks populate the favorites sidebar.
 	Bookmarks []Bookmark
 	// FileApps maps a lowercase file extension (without the leading dot) to the

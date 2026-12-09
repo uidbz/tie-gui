@@ -28,12 +28,12 @@ import (
 var offlineDir = func() string { return filepath.Join(config.StateDir(), "offline") }
 
 // downloadAvailable reports whether an album can be (un)pinned from this
-// session: online, with a working mirror. Playlists are excluded — their
-// tracks belong to other albums' subtrees, and pinning the playlist subject
-// would mirror nothing playable.
+// session: online, with a working mirror. Playlists pin too: PinPlaylist
+// mirrors the playlist row, its entry tracks (blobs included) and their
+// album rows, so the queue plays end to end offline.
 func (b *browsePage) downloadAvailable(a data.Album) bool {
 	s := b.sess()
-	return s != nil && s.Mirror != nil && !s.OfflineMode() && a.Kind != data.AlbumPlaylist
+	return s != nil && s.Mirror != nil && !s.OfflineMode()
 }
 
 // downloadControl returns the album header's download button row, or nil when
@@ -132,7 +132,7 @@ func (c *downloadControl) confirm(resync bool) {
 				}
 			}, c.page.win)
 	}
-	if a.Kind != data.AlbumDir {
+	if a.Kind != data.AlbumDir && a.Kind != data.AlbumPlaylist {
 		ask("")
 		return
 	}
@@ -141,7 +141,13 @@ func (c *downloadControl) confirm(resync bool) {
 		c.btn.Disable()
 	}
 	go func() {
-		est, err := sync.EstimateDir(context.Background(), a.UID)
+		var est offline.Estimate
+		var err error
+		if a.Kind == data.AlbumPlaylist {
+			est, err = sync.EstimatePlaylist(context.Background(), a.UID)
+		} else {
+			est, err = sync.EstimateDir(context.Background(), a.UID)
+		}
 		fyne.Do(func() {
 			if c.btn != nil {
 				c.btn.Enable()
@@ -175,17 +181,32 @@ func (c *downloadControl) run(sync *offline.Sync) {
 
 	isDir := a.Kind == data.AlbumDir
 	go func() {
-		err := sync.PinAlbum(ctx, a.UID, isDir, downloadTitle(a), func(ev offline.ProgressEvent) {
-			fyne.Do(func() {
-				if ev.Total > 0 {
-					bar.Min, bar.Max = 0, float64(ev.Total)
-					bar.SetValue(float64(ev.Done))
-					status.SetText(fmt.Sprintf("%d/%d — %s", ev.Done, ev.Total, ev.Label))
-				} else {
-					status.SetText(fmt.Sprintf("%d — %s", ev.Done, ev.Label))
-				}
+		var err error
+		if a.Kind == data.AlbumPlaylist {
+			err = sync.PinPlaylist(ctx, a.UID, downloadTitle(a), func(ev offline.ProgressEvent) {
+				fyne.Do(func() {
+					if ev.Total > 0 {
+						bar.Min, bar.Max = 0, float64(ev.Total)
+						bar.SetValue(float64(ev.Done))
+						status.SetText(fmt.Sprintf("%d/%d — %s", ev.Done, ev.Total, ev.Label))
+					} else {
+						status.SetText(fmt.Sprintf("%d — %s", ev.Done, ev.Label))
+					}
+				})
 			})
-		})
+		} else {
+			err = sync.PinAlbum(ctx, a.UID, isDir, downloadTitle(a), func(ev offline.ProgressEvent) {
+				fyne.Do(func() {
+					if ev.Total > 0 {
+						bar.Min, bar.Max = 0, float64(ev.Total)
+						bar.SetValue(float64(ev.Done))
+						status.SetText(fmt.Sprintf("%d/%d — %s", ev.Done, ev.Total, ev.Label))
+					} else {
+						status.SetText(fmt.Sprintf("%d — %s", ev.Done, ev.Label))
+					}
+				})
+			})
+		}
 		fyne.Do(func() {
 			dlg.Hide()
 			if err != nil && !errors.Is(err, context.Canceled) {

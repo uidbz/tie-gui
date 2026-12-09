@@ -2244,11 +2244,11 @@ that it is unavailable.
 
 ---
 
-## Offline mode (`offline/`, tie-view + tie-audio)
+## Offline mode (`offline/`, tie-view + tie-audio + tie-fm)
 
-"Bandcamp-style" downloads: pin images / folders / albums so they stay
-readable when the tie server is gone. One shared solution; tie-fm is not
-wired (yet) but nothing in `offline/` precludes it.
+"Bandcamp-style" downloads: pin images / folders / albums / playlists so they
+stay readable when the tie server is gone. One shared solution, wired into
+all three apps (user docs: `docs/OFFLINE.md`).
 
 **Core design:** the offline mirror is a *real `.tie` collection* opened in
 tie's **direct mode** (`TripleStoreFile` in the client config → in-process
@@ -2259,8 +2259,10 @@ streaming NDJSON `Dump` API), but tiedb keeps its association indexes (trie
 + rb-trees) in RAM even disk-backed, so a full mirror would be GiB-scale on
 phones — closure-only keeps it small. The whole-app offline toggle **swaps
 the live tie client** for the mirror's direct-mode client (not a per-item
-hybrid). v1 has **no offline write-back**: tags/ratings/play history made
-offline stay local.
+hybrid). **Write-back exists:** tags/ratings/favorite-curation edits made
+against the mirror are replayed to the remote when the app goes back online
+(`writeback.go`, see below); play history is held out of the mirror entirely
+and recorded to the server after reconnecting (tie-audio).
 
 **Package layout:** `offline.go` (relations `offline-pin`/`-label`/
 `-synced-at`/`-sync-error`/`offline-member`, kinds `KindSubject`/`KindDir`/
@@ -2273,11 +2275,30 @@ be a plain file name); `blobs.go` (blob store `<dir>/blobs/<xx>/<yy>/
 <zz>/<hash>` + `PlaybackLink`/`PlaybackPath` symlinks under `<dir>/play/`
 named `<hash>.<ext>` so extension-sniffing players accept local playback);
 `sync.go` (`Sync{remote, host, store}`: `PinSubject`/`PinDir` (recursive
-subtree walk)/`PinAlbum`, `EstimateDir` size preflight, `Unpin` + prune
-(blobs no *remaining* pin still needs are deleted: `closureOfAllPins`);
-every pin mirrors the remote `("tags","all"/"favorite")` registry into the
-store first (`mirrorTagRegistry`, best-effort) so tag sidebars work
-offline); `manager.go`+`registry.go` (per-app-run `Manager`; Stores cached
+subtree walk)/`PinAlbum`/`PinPlaylist`, `EstimateDir`/`EstimatePlaylist`
+size preflight, `Unpin` + prune (blobs no *remaining* pin still needs are
+deleted: `closureOfAllPins`); a playlist pin also pulls its entry tracks —
+cue fragments stripped by `TrackKeyFromEntry` — and their `parent` album
+rows (`mirrorSubject` recurses on `client.IsPlaylistRow` rows, `visited`
+guards the recursion, and `walkDir` mirrors the dir row *before* reading
+its listing so the visited guard cannot skip it); every pin mirrors the
+remote `("tags","all"/"favorite")` registry into the store first
+(`mirrorTagRegistry`, best-effort) so tag sidebars work offline);
+`writeback.go` (offline edits are a **diff against a baseline snapshot**:
+`TakeWritebackSnapshot` records the `tag`/`rating` values of every pinned
+subject plus the `("tags","all"/"favorite")` registry after each successful
+pin and after each replay; `ApplyWriteback(live)` diffs the mirror against
+that snapshot and replays adds/deletes to the remote — favorites via
+`RegisterFavorite`/`UnregisterFavorite` — skipping subjects the remote no
+longer has (last-writer-wins per triple, no resurrection), then
+re-baselines; `Sync.writebackIfPending` replays before a pin re-mirrors a
+subject (which would destroy unsynced edits); the snapshot file is
+`<collection>.writeback.json`, written atomically); `gc.go`
+(`GarbageCollect(dir, collections)`: deletes unreferenced blobs across the
+directory's stores plus mirror files (and writeback snapshots) of
+collections gone from the tie config; aborts entirely if a valid store
+cannot be opened, never touches a store open in this process);
+`manager.go`+`registry.go` (per-app-run `Manager`; Stores cached
 **process-wide with refcounting** by (dir, collection) — direct mode takes
 an exclusive file lock, so session rebuilds / multiple managers share one
 open Store; `Manager.Close` on `errClosed` afterwards; `Store("")` errors —
@@ -2299,10 +2320,33 @@ Archive albums offline: members go through `Session.makeMemberPlayable`
 (BlobStore.PutBytes + `(archiveUID,"offline-member",memberHash)`) instead
 of filehost HEAD/PUT. UI: ☰ "Work offline" / "Downloaded albums", startup
 page "Downloaded", download/remove controls in the album header + tile menu
-(`internal/ui/offline.go`, cancellable progress dialog); offline dir =
-`config.StateDir()/offline` (test seam `ui.offlineDir`). End-to-end test:
+(`internal/ui/offline.go`, cancellable progress dialog; playlists are
+downloadable too — `confirm` uses `EstimatePlaylist` and `run` calls
+`sync.PinPlaylist`); offline dir = `config.StateDir()/offline` (test seam
+`ui.offlineDir`). `Session.FlushWriteback()` (goroutine, logged) runs from
+`adoptSession` and `NewApp` whenever a live session has a mirror with a
+pending diff; `NewApp` also runs `offline.GarbageCollect` at startup over
+the tie config's collection names. `history.Recorder.Drain()` is a no-op
+while `OfflineMode()`: the backend play log and spool persist on disk and
+the cursor does not advance, so offline plays flush to the server after
+reconnecting (offline Home shelves stay stale until then). End-to-end test:
 `internal/data/offline_integration_test.go` (seed → online pin → offline
 session → tracks/stream URLs/blob presence → unpin prunes).
+
+**tie-fm:** `main.go` owns the state (`offMgr` at `offlineDir()` =
+`~/.config/tie-fm/offline`, `curStore`, `bindTie()`); `bindTie` is the one
+place the registry's `TieFS` is rebuilt (startup, config/collection
+switches, the Menu's checkable "Work offline" item, persisted as
+`Config.Offline`): offline it binds `st.Client` and
+`TieFS.SetBlobs(st.Blobs)`, online it binds the live client and flushes
+`st.ApplyWriteback` in the background. `TieFS.Materialize` copies pinned
+blobs out of the store (never editing the shared store) and `StreamURL`
+returns the blob path directly when present. Context-menu pin actions
+(`internal/ui/offline.go`, `SetOfflineHooks`): "Download for offline…"
+(estimate + confirm; directories recursive via `PinDir`, files via
+`PinSubject`, whole `menuSet` multi-selection), then "Re-download" /
+"Remove download"; withheld offline and on tag-query listings. The preview
+grid's shared `tiethumb.Thumbnailer` gets `SetLocalBlobs` too.
 
 **tie-view:** `cmd/tie-view/offline.go` holds the state: `offMgr`,
 `offStore` (`atomic.Pointer[offline.Store]`, open in **both** modes),
@@ -2316,7 +2360,10 @@ views) as the "Download folder" target. `setOffline(on)` in main.go flips
 the app exactly like a collection switch: `tieClient.swap(mirror-or-live)`
 + `galleryGen.Add(1)` + `fsTree.reset()` + `reloadTags(true)` +
 `refreshGallery()`; `onSwitchCollection` re-`openOffline(name)` and re-swaps
-(a failed store open drops offline). ☰ menu: "Work offline ✓", "Download
+(a failed store open drops offline); both online paths build the live
+client once and call `flushWriteback(live)` (background
+`ApplyWriteback`), and `runOfflineGC` reclaims orphaned stores/blobs at
+startup over the tie config's collection names. ☰ menu: "Work offline ✓", "Download
 image"/"Remove image download" (for `curReader`), "Download folder <label>"
 (asks after an `EstimateDir` walk), "Show downloaded" (gallery via
 `Query{HasRelation: offline.RelPin, Expand:true}` → `buildReaders`).
