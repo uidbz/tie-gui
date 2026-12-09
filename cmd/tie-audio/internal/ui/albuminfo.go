@@ -57,7 +57,13 @@ func (b *browsePage) buildAlbumHeader(view data.AlbumView, err error) fyne.Canva
 		queueBtn.Disable()
 	}
 	nowChip := b.newAlbumNowChip()
-	details.Add(container.NewHBox(playBtn, queueBtn))
+	actionRow := []fyne.CanvasObject{playBtn, queueBtn}
+	// Offline download ("Bandcamp mode"): pin this album into the local
+	// mirror; hidden in offline mode itself, where everything shown is local.
+	if dl := b.downloadControl(a); dl != nil {
+		actionRow = append(actionRow, dl)
+	}
+	details.Add(container.NewHBox(actionRow...))
 	details.Add(nowChip)
 
 	coverSize := float32(120)

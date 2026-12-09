@@ -30,6 +30,7 @@ Fyne fork — hence the monorepo.
 | `tagselection/trie/` | 256-ary prefix trie backing tag search |
 | `mpvplayer/` | libmpv video player window |
 | `tieconfig/` | Shared tie client config: Android-safe path resolution (`Dir`/`ResolvePath`/`Load`), the `[Collections.*]` connection editor (`Editor`), and per-app collection resolution (`AppCollection`) |
+| `offline/` | Shared offline mode: a real `.tie` collection opened in tie **direct mode** holding the closure of pinned subjects, a content-addressed blob store, the sync engine, and a refcounted store registry (see "Offline mode") |
 | `tiethumb/` | Shared filehost-backed `gallery.Thumbnailer` (tie relation `(hash, "thumbnail", thumbHash)` + `dimensions`), used by tie-view and tie-fm's preview grid; the tie client and filehost resolve per call so collection/config switches need no rewiring |
 | `third_party/fyne/` | Vendored Fyne fork — **git submodule** tracking the `imgview` branch of `github.com/uidbz/fyne` (replace directive in go.mod) |
 
@@ -2240,6 +2241,110 @@ rank with directories first; activating a row opens a file or enters a
 directory through the existing `activate` path. Search is offered only when
 the current provider implements `fs.Searcher` (tie); local/MTP panes explain
 that it is unavailable.
+
+---
+
+## Offline mode (`offline/`, tie-view + tie-audio)
+
+"Bandcamp-style" downloads: pin images / folders / albums so they stay
+readable when the tie server is gone. One shared solution; tie-fm is not
+wired (yet) but nothing in `offline/` precludes it.
+
+**Core design:** the offline mirror is a *real `.tie` collection* opened in
+tie's **direct mode** (`TripleStoreFile` in the client config → in-process
+webservice), holding only the **closure of pinned items** — triples are
+copied verbatim (`copyRow`), blobs into a content-addressed file store. No
+new schema. A full-metadata mirror is possible later (the server has a
+streaming NDJSON `Dump` API), but tiedb keeps its association indexes (trie
++ rb-trees) in RAM even disk-backed, so a full mirror would be GiB-scale on
+phones — closure-only keeps it small. The whole-app offline toggle **swaps
+the live tie client** for the mirror's direct-mode client (not a per-item
+hybrid). v1 has **no offline write-back**: tags/ratings/play history made
+offline stay local.
+
+**Package layout:** `offline.go` (relations `offline-pin`/`-label`/
+`-synced-at`/`-sync-error`/`offline-member`, kinds `KindSubject`/`KindDir`/
+`KindAlbum`, `MediaTypeExt`); `store.go` (`Open(dir, collection)` →
+`Store{Client, Blobs}`; direct mode refuses to *create* the primary `.tie`
+file, so Open writes an empty one first; `ReverseRelations` = the server
+default set + `offline-pin`; `FileHosts` empty, `Namespace` ""; a failed
+`Open` probe surfaces here, not at the first query; a collection name must
+be a plain file name); `blobs.go` (blob store `<dir>/blobs/<xx>/<yy>/
+<zz>/<hash>` + `PlaybackLink`/`PlaybackPath` symlinks under `<dir>/play/`
+named `<hash>.<ext>` so extension-sniffing players accept local playback);
+`sync.go` (`Sync{remote, host, store}`: `PinSubject`/`PinDir` (recursive
+subtree walk)/`PinAlbum`, `EstimateDir` size preflight, `Unpin` + prune
+(blobs no *remaining* pin still needs are deleted: `closureOfAllPins`);
+every pin mirrors the remote `("tags","all"/"favorite")` registry into the
+store first (`mirrorTagRegistry`, best-effort) so tag sidebars work
+offline); `manager.go`+`registry.go` (per-app-run `Manager`; Stores cached
+**process-wide with refcounting** by (dir, collection) — direct mode takes
+an exclusive file lock, so session rebuilds / multiple managers share one
+open Store; `Manager.Close` on `errClosed` afterwards; `Store("")` errors —
+legacy flat tie configs have no collection name → offline unavailable,
+report and stay online).
+
+**Mirror-client marker for readers:** `tc.Config.TripleStoreFile != ""`
+(set only by `offline.Open`; its `FileHosts` map is empty).
+
+**tie-audio:** `data.Session` carries `Mirror *offline.Store` in **both
+modes** (online it answers the pin manifest; offline it IS the source);
+`OfflineMode()` = `Cfg.Offline && Mirror != nil`, `OfflineErr` records a
+failed open; `UseOffline(mgr)` is legal only at construction
+(`NewSessionWith`); live sessions rebuild via `applySession`. Config
+`AppConfig.Offline`. Offline forces `BackendLocal`; queue entries are local
+play symlink paths (`<hash>.<ext>`, cue segments `<hash>@cue-<startMS>-
+<endMS>.<ext>`, round-tripped by `data.playNameToKey`/`TrackKeyFromURL`).
+Archive albums offline: members go through `Session.makeMemberPlayable`
+(BlobStore.PutBytes + `(archiveUID,"offline-member",memberHash)`) instead
+of filehost HEAD/PUT. UI: ☰ "Work offline" / "Downloaded albums", startup
+page "Downloaded", download/remove controls in the album header + tile menu
+(`internal/ui/offline.go`, cancellable progress dialog); offline dir =
+`config.StateDir()/offline` (test seam `ui.offlineDir`). End-to-end test:
+`internal/data/offline_integration_test.go` (seed → online pin → offline
+session → tracks/stream URLs/blob presence → unpin prunes).
+
+**tie-view:** `cmd/tie-view/offline.go` holds the state: `offMgr`,
+`offStore` (`atomic.Pointer[offline.Store]`, open in **both** modes),
+`offlineOn`, `prefOffline` (Preferences `offline.enabled`), `offlineDir()`
+= `quickTagConfigDir()/offline`, and `offlineBlobs(tc)` — readers built
+through a mirror client get the blob store at construction. The current
+browsed directory is tracked package-side (`setCurTieDir`/
+`getCurTieDir`/`clearCurTieDir`, set by the *winning* `showDir`/
+`showDirUID` fetch in its `fyne.Do` apply, cleared by tag/archive/local
+views) as the "Download folder" target. `setOffline(on)` in main.go flips
+the app exactly like a collection switch: `tieClient.swap(mirror-or-live)`
++ `galleryGen.Add(1)` + `fsTree.reset()` + `reloadTags(true)` +
+`refreshGallery()`; `onSwitchCollection` re-`openOffline(name)` and re-swaps
+(a failed store open drops offline). ☰ menu: "Work offline ✓", "Download
+image"/"Remove image download" (for `curReader`), "Download folder <label>"
+(asks after an `EstimateDir` walk), "Show downloaded" (gallery via
+`Query{HasRelation: offline.RelPin, Expand:true}` → `buildReaders`).
+Download progress is a cancellable dialog; a cancelled/failed pin stays as
+an incomplete pin row (`offline-sync-error`) for retry or removal. Readers
+(`tie.go`): `tieReader`/`tieDirReader`/`tieArchiveReader` carry `blobs
+*offline.BlobStore` (+ `mediaType` on `tieReader`); offline branches in
+`GetReader` (blob bytes), `StreamURL` (`blobs.PlaybackPath(hash, ext)` from
+the media type → libmpv plays the local file; "" → `openTieVideo` falls
+back to GetReader→temp file), `Previews`, `CoverThumbnail`, and
+`StoreCoverThumbnail` (local cache, never uploads); `browseTieArchive`
+takes a blobs param; `tree.go`/`tieurl.go` fill blobs via `offlineBlobs(tc)`.
+
+**tiethumb offline:** `BlobSource` interface (`Exists`/`ReadAll`/
+`PutBytes`) + `SetLocalBlobs(func() BlobSource)` (tie-view returns the
+store's blobs only while offline). On an offline thumbnail miss the
+thumbnailer generates from the local original and caches into the blob
+store + records local `(hash,"thumbnail",thumbHash)` + `dimensions`
+triples (exported `CacheLocalThumbnail`; the blob hash is the JPEG's real
+content hash, so it merges with filehost cache semantics). A later online
+re-sync's `copyRow` may drop local-only thumbnail relations — harmless.
+
+**Tests/ops:** `offline/sync_test.go`, tie-view
+`offline_integration_test.go` (pin → mirror query → `buildReaders` →
+`GetReader` bytes vs the imported image → unpin prune), the tie-audio
+integration test above; all skip without the test-env. The test-env server
+binaries must be rebuilt (`test-env/build.sh`) for client features newer
+than the running ones (e.g. the `Search` request 404s otherwise).
 
 ---
 

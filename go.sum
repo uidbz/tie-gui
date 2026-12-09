@@ -208,14 +208,12 @@ github.com/uidbz/conf v1.1.6-0.20260830150407-08bf80e17ef6 h1:GTI/4+CFJJDcBplnIY
 github.com/uidbz/conf v1.1.6-0.20260830150407-08bf80e17ef6/go.mod h1:XIwt3LLWCVqucBqkfBSAvr6Qs52z8VS+NXGRcdr6FQ8=
 github.com/uidbz/fyne-addons v0.1.4-0.20261113121242-20d000e59ca6 h1:KwnWEg0ynXWuto+UKhGBx57K8zB1XVYaLuyH9EJVIok=
 github.com/uidbz/fyne-addons v0.1.4-0.20261113121242-20d000e59ca6/go.mod h1:NFAbNx+5hhA0s15jmCja9Qbp8aay1JuKk0si3ipU+18=
-github.com/uidbz/fynerisor v0.17.1-0.20261209151550-ab009e66db6e h1:TUkiYMRsXkW2j/uAr6PixCPBpPLOZToiCHa+bEGglD8=
-github.com/uidbz/fynerisor v0.17.1-0.20261209151550-ab009e66db6e/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
-github.com/uidbz/fynerisor v0.17.1-0.20261209153539-1c1114d244f4 h1:+8MO8mnVkT+V8uA4g9ndMN/eYdAXzM7guwmx4vWARP0=
-github.com/uidbz/fynerisor v0.17.1-0.20261209153539-1c1114d244f4/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e h1:11vjAJOyA0oqZf2eY8FdAJL5M0D9ghlVVV1zVGT1JKo=
 github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/pwplay v0.3.1 h1:WlewxF57j3aasKf0EkCsBKlSyqYU11p2uc0lgOgXYHY=
 github.com/uidbz/pwplay v0.3.1/go.mod h1:xf0+TnsU08sOIEK/ezCUtjYYdp73S6uNJuuhmupAvic=
+github.com/uidbz/tie v0.12.0 h1:mHDHR0agm9sjhh6P606uXf32p6IY6/s8dqymfg/XUOU=
+github.com/uidbz/tie v0.12.0/go.mod h1:rJoZxTk4TAvAfsH0B/Q9FGJh8c20o60Kojdru7gjdCU=
 github.com/ulikunitz/xz v0.5.8/go.mod h1:nbz6k7qbPmH4IRqmfOplQw/tblSgqTqBwxkY0oWt/14=
 github.com/ulikunitz/xz v0.5.16 h1:ld6NyySjx5lowVKwJvMRLnW5nxKX/xnpSiFYZ/Lxur0=
 github.com/ulikunitz/xz v0.5.16/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=

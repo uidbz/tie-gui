@@ -16,6 +16,8 @@ import (
 	"github.com/uidbz/tie/io/archivelib"
 	"github.com/uidbz/tie/io/putlib"
 	"github.com/uidbz/tie/metadata/tag"
+
+	"github.com/uidbz/tie-gui/offline"
 )
 
 // archiveTracks resolves an audio-archive album to its playable tracks.
@@ -35,7 +37,7 @@ import (
 // same order of footprint as tie-view's archive browsing.
 func (s *Session) archiveTracks(a Album) ([]Track, error) {
 	host := s.Host()
-	if host.URL == "" {
+	if host.URL == "" && !s.OfflineMode() {
 		return nil, errors.New("no filehost configured")
 	}
 	key := a.UID + "@" + host.URL
@@ -156,7 +158,7 @@ func (s *Session) resolveArchive(a Album, host client.FileHost) ([]Track, error)
 					}
 				}
 			}
-			if err := ensureBlob(pc, host, hash, data, m.Name); err != nil {
+			if err := s.makeMemberPlayable(a.UID, pc, host, hash, data, m.Name); err != nil {
 				return nil, fmt.Errorf("making %s playable: %w", m.Name, err)
 			}
 			mts = append(mts, memberTrack{dir: path.Dir(m.Name), track: t})
@@ -278,6 +280,35 @@ func readArchiveMember(blob []byte, name string) ([]byte, error) {
 // previously scored candidate in place.
 func coverScoreOf(name string) int {
 	return client.CoverNameScore(name)
+}
+
+// makeMemberPlayable makes an extracted archive member fetchable: online it
+// uploads the blob to the filehost when missing (the upload is once ever per
+// member, shared by every machine); offline it stores the bytes in the pinned
+// mirror's blob store and records the archive's offline-member triple so the
+// prune pass keeps the member while the archive stays pinned.
+func (s *Session) makeMemberPlayable(archiveUID string, pc putlib.PutConfig, host client.FileHost, hash string, data []byte, name string) error {
+	if !s.OfflineMode() {
+		return ensureBlob(pc, host, hash, data, name)
+	}
+	if !s.Mirror.Blobs.Exists(hash) {
+		if err := s.Mirror.Blobs.PutBytes(hash, data); err != nil {
+			return err
+		}
+	}
+	row, err := s.Tie.Get(archiveUID)
+	if err != nil {
+		return nil // the member is playable; the bookkeeping can wait
+	}
+	for _, v := range row.Attributes[offline.RelMember] {
+		if v == hash {
+			return nil
+		}
+	}
+	if _, err := s.Tie.Add(archiveUID, offline.RelMember, hash); err != nil {
+		fmt.Println("offline: record archive member:", err)
+	}
+	return nil
 }
 
 // ensureBlob makes hash fetchable from the filehost, uploading data when the

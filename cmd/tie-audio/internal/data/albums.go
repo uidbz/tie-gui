@@ -3,7 +3,9 @@ package data
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"sort"
@@ -14,6 +16,7 @@ import (
 	"github.com/uidbz/tie/client"
 	"github.com/uidbz/tie/io/getlib"
 
+	"github.com/uidbz/tie-gui/offline"
 	"github.com/uidbz/tie-gui/releasegroup"
 )
 
@@ -149,6 +152,28 @@ func (s *Session) Host() client.FileHost {
 	return client.FileHost{}
 }
 
+// OfflineMode reports whether this session answers from the pinned mirror
+// instead of a tie server.
+func (s *Session) OfflineMode() bool { return s.Cfg.Offline && s.Mirror != nil }
+
+// OfflineSync binds the live (online) tie client and filehost to the mirror
+// for pin/download work. It returns nil when there is no mirror, or this
+// session is itself offline (the remote is unreachable by definition).
+func (s *Session) OfflineSync() *offline.Sync {
+	if s.Mirror == nil || s.OfflineMode() {
+		return nil
+	}
+	return offline.NewSync(s.Tie, s.Host(), s.Mirror)
+}
+
+// PinState reads a subject's offline pin from the mirror: (pin, pinned, err).
+func (s *Session) PinState(uid string) (offline.Pin, bool, error) {
+	if s.Mirror == nil {
+		return offline.Pin{}, false, nil
+	}
+	return s.Mirror.PinFor(uid)
+}
+
 // StreamURL is the direct filehost URL for a queue key (baseURL/hash, plus a
 // cue fragment for a single-image rip), the value handed to pwplay's
 // AddTracks. Returns "" when no host is configured.
@@ -160,7 +185,64 @@ func (s *Session) StreamURL(key string) string {
 	return h.URL + "/" + key
 }
 
+// StreamURLForTrack is the queue-entry builder: online it is StreamURL of the
+// track's key; offline it is a path into the pinned mirror's play/ directory
+// (see localStreamURL). Callers that hold the Track should prefer this.
+func (s *Session) StreamURLForTrack(t Track) string {
+	if !s.OfflineMode() {
+		return s.StreamURL(t.Key())
+	}
+	return s.localStreamURL(t)
+}
+
+// localStreamURL resolves a track to a local file pwplay can open. The blob
+// store keeps content extension-free, but the engine sniffs local paths by
+// extension, so a play/ symlink carries it: <hash>.<ext>, or
+// <hash>@cue-<startMS>-<endMS>.<ext> for a cue segment of a shared image
+// (extension last for the sniffer; TrackKeyFromURL maps the name back to the
+// queue key). Tracks whose format pwplay cannot decode, or whose blob was
+// never downloaded, yield "" and are skipped like an unconfigured host online.
+func (s *Session) localStreamURL(t Track) string {
+	ext := offline.MediaTypeExt(t.MediaType)
+	if ext == "" {
+		ext = offline.MediaTypeExt(s.dbMediaType(t.Hash))
+	}
+	if ext == "" {
+		return ""
+	}
+	name := t.Hash + ext
+	if t.Cue != nil {
+		name = fmt.Sprintf("%s@cue-%d-%d%s", t.Hash,
+			int64(math.Round(t.Cue.Start*1000)), int64(math.Round(t.Cue.End*1000)), ext)
+	}
+	p, err := s.Mirror.Blobs.PlaybackLink(t.Hash, name)
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+// dbMediaType reads a track's media-type triple from the (local) store, the
+// fallback when a Track was built without its format.
+func (s *Session) dbMediaType(hash string) string {
+	if v, ok := s.mediaTypes.Load(hash); ok {
+		return v.(string)
+	}
+	mt := ""
+	if row, err := s.Tie.Get(hash); err == nil {
+		mt = client.RowFirst(row, "media-type")
+	}
+	s.mediaTypes.Store(hash, mt)
+	return mt
+}
+
 func (s *Session) fetchBlob(hash string) ([]byte, error) {
+	if s.OfflineMode() {
+		if data, err := s.Mirror.Blobs.ReadAll(hash); err == nil {
+			return data, nil
+		}
+		return nil, fmt.Errorf("blob %s… not available offline", offline.Truncate(hash))
+	}
 	h := s.Host()
 	r, err := getlib.ReadFile(client.HTTPClientFor(h), h.URL, hash)
 	if err != nil {
@@ -464,6 +546,27 @@ func (s *Session) albumsFromRows(rows []client.Row) []Album {
 	}
 	s.rememberThumbs(albums)
 	return albums
+}
+
+// PinnedAlbums lists the albums pinned for offline use, from the mirror's
+// pin manifest — the "Downloaded" wall. It works in both modes: the pin
+// records and the mirrored album triples live in the local store.
+func (s *Session) PinnedAlbums() ([]Album, error) {
+	if s.Mirror == nil {
+		return nil, nil
+	}
+	rows, _, err := s.Mirror.Client.Query(client.QuerySpec{
+		HasRelation: offline.RelPin,
+		Expand:      true,
+		Limit:       -1,
+	})
+	if err != nil {
+		if errors.Is(err, client.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return s.albumsFromRows(rows), nil
 }
 
 // LatestAlbums returns every album in the collection (audio dirs and audio

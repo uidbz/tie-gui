@@ -17,7 +17,7 @@ require (
 	github.com/uidbz/conf v1.1.6-0.20260830150407-08bf80e17ef6
 	github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e
 	github.com/uidbz/pwplay v0.3.1
-	github.com/uidbz/tie v0.9.0
+	github.com/uidbz/tie v0.12.0
 )
 
 require (
@@ -104,5 +104,3 @@ require (
 )
 
 replace fyne.io/fyne/v2 => ./third_party/fyne
-
-replace github.com/uidbz/tie => ../tie

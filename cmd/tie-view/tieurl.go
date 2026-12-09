@@ -57,7 +57,7 @@ func loadTieHash(window fyne.Window, viewer *gallery.Gallery, tc *client.TieClie
 	if errors.Is(err, client.ErrNotFound) {
 		// No metadata triples (a blob that was never imported): still try to
 		// display it as a plain image — the filehost may serve it.
-		showTieSubject(viewer, []gallery.CustomReader{&tieReader{host: tieFileHost(tc), hash: hash}})
+		showTieSubject(viewer, []gallery.CustomReader{&tieReader{host: tieFileHost(tc), blobs: offlineBlobs(tc), hash: hash}})
 		return
 	}
 	if err != nil {
@@ -75,7 +75,7 @@ func loadTieHash(window fyne.Window, viewer *gallery.Gallery, tc *client.TieClie
 	case tieRowArchive:
 		// browseTieArchive downloads + lists the blob on its own goroutine
 		// and applies the members via the generation-guarded gallery swap.
-		browseTieArchive(viewer, tieFileHost(tc), hash)
+		browseTieArchive(viewer, tieFileHost(tc), offlineBlobs(tc), hash)
 	default:
 		tieURLError(window, rawURL, fmt.Errorf("not an image, video, directory or archive (media type %q)",
 			client.RowFirst(row, client.RelMediaType)))

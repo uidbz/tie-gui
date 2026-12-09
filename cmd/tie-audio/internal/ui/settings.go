@@ -92,6 +92,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 		"Home (new, recent, related)",
 		"Blank (pick tags or a folder)",
 		"Latest albums",
+		"Downloaded (pinned offline)",
 		"Favorites (tag: favorite)",
 		"Playlists",
 		"A tag…",
@@ -100,6 +101,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 		config.StartupHome,
 		config.StartupBlank,
 		config.StartupLatest,
+		config.StartupDownloaded,
 		config.StartupFavorites,
 		config.StartupPlaylists,
 		config.StartupTag,
@@ -136,6 +138,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 			// controls, and the layout from its own select (which applies
 			// immediately); rebuilding from scratch would drop all of them.
 			TieCollection:   a.session.Cfg.TieCollection,
+			Offline:         a.session.Cfg.Offline,
 			AlbumColumns:    a.session.Cfg.AlbumColumns,
 			QueueColumns:    a.session.Cfg.QueueColumns,
 			BrowseView:      a.session.Cfg.BrowseView,

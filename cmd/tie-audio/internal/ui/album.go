@@ -296,8 +296,9 @@ func (b *browsePage) saveQueueColumns(keys []string) {
 func (b *browsePage) streamable(tracks []data.Track) (urls []string, meta []data.Track) {
 	for _, t := range tracks {
 		// Key adds a cue segment fragment for single-image rips; the filehost
-		// ignores it, so every segment streams the same blob.
-		url := b.sess().StreamURL(t.Key())
+		// ignores it, so every segment streams the same blob. Offline, this
+		// becomes a symlink into the mirror's blob store instead of a URL.
+		url := b.sess().StreamURLForTrack(t)
 		if url == "" {
 			continue
 		}
@@ -470,6 +471,7 @@ func (b *browsePage) showAlbumMenu(obj fyne.CanvasObject, a data.Album) {
 		fyne.NewMenuItem("Play album", func() { b.albumAction(a, true) }),
 		fyne.NewMenuItem("Add to playlist", func() { b.albumAction(a, false) }),
 	)
+	menu.Items = append(menu.Items, b.downloadMenuItems(a)...)
 	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(obj)
 	widget.ShowPopUpMenuAtPosition(menu, b.win.Canvas(), pos)
 }

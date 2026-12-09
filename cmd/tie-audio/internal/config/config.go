@@ -94,8 +94,13 @@ type AppConfig struct {
 	// Backend selects who plays the audio: BackendPwplay (a pwplay-server
 	// over HTTP, PwplayServer below) or BackendLocal (on this device, via
 	// pwplay's player engine). Empty means the platform default: local on
-	// Android, pwplay elsewhere.
+	// Android, pwplay elsewhere. Offline mode forces BackendLocal: the
+	// pwplay-server lives next to the tie server, which is unreachable then.
 	Backend string
+	// Offline works against the local pinned mirror instead of the tie
+	// server (see the offline package). It persists so a phone that goes
+	// out of range keeps the mode it was left in; the ☰ menu toggles it.
+	Offline bool
 }
 
 // Backend values for AppConfig.Backend.
@@ -167,6 +172,9 @@ const (
 	StartupLatest    = "latest"    // every album, most recently imported first
 	StartupFavorites = "favorites" // albums tagged "favorite"
 	StartupPlaylists = "playlists" // saved playlists
+	// StartupDownloaded shows the pinned ("downloaded") albums from the
+	// offline mirror — the natural startup page for offline use.
+	StartupDownloaded = "downloaded"
 	StartupTag       = "tag"       // albums tagged StartupTag
 )
 

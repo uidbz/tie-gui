@@ -36,6 +36,7 @@ const (
 	feedHome                   // the Home page (home.go)
 	feedList                   // a fixed album list (a Home shelf's "See all")
 	feedSearch                 // a free-text search result wall
+	feedPinned                 // the pinned ("downloaded") albums (offline mirror)
 )
 
 // browsePage is the album cover wall: a gallery grid driven by a Tags/Files/
@@ -88,6 +89,10 @@ type browsePage struct {
 	// transient compact tag explorer, so Back/hardware back returns there
 	// instead of the album wall.
 	explorerReturn    bool
+	// setOffline is wired by the App: it flips the whole app between the tie
+	// server and the offline mirror (rebuilding the session). nil when the
+	// app has no offline store.
+	setOffline func(on bool)
 	onExplorerToggled func(bool)
 
 	// Free-text search state. searchEntry/searchStatus live in the desktop
@@ -286,6 +291,18 @@ func newBrowsePage(app fyne.App, win fyne.Window, session *data.Session, covers 
 			// The full listing from anywhere (a tag wall, a Files directory):
 			// clears the tag selection, which feeds the latest albums.
 			fyne.NewMenuItem("Latest albums", b.showLatest),
+			fyne.NewMenuItem("Downloaded albums", b.showDownloaded),
+		}
+		// The whole-app offline toggle: the session rebuilds against the
+		// pinned mirror. Offered whenever the app has an offline store.
+		if b.setOffline != nil {
+			label := "Work offline"
+			if b.sess().Cfg.Offline {
+				label = "Work online"
+			}
+			items = append(items, fyne.NewMenuItem(label, func() {
+				b.setOffline(!b.sess().Cfg.Offline)
+			}))
 		}
 		// Swap the cover grid for the table, the tag explorer, or the large
 		// now-playing cover. The desktop view tabs expose the same switch; the
@@ -1093,6 +1110,44 @@ func (b *browsePage) showLatest() {
 	go b.refineTags(nil, nil)
 }
 
+// refreshPinned feeds the wall with the pinned ("downloaded") albums from the
+// offline mirror — the startup "downloaded" page and the ☰ "Downloaded
+// albums" jump. It works in both modes: the mirror answers whether the app
+// talks to a server or not (and offline it is all there is).
+func (b *browsePage) refreshPinned() {
+	b.resetSearchUI()
+	b.fsTree.mu.Lock()
+	b.fsTree.currentDir = ""
+	b.fsTree.mu.Unlock()
+	b.feed = feedPinned
+	gen := b.nextWallGen()
+	b.viewer.ReadCustomAsync(func() []gallery.CustomReader {
+		albums, err := b.sess().PinnedAlbums()
+		if err != nil {
+			fmt.Println("Error querying pinned albums:", err)
+			return nil
+		}
+		if b.feedSuperseded(gen) {
+			return nil
+		}
+		fyne.Do(func() {
+			if gen == b.wallGen {
+				b.setWallAlbums(albums)
+			}
+		})
+		return b.readers(albums)
+	})
+	b.showWall()
+}
+
+// showDownloaded clears the tag selection and shows the pinned albums.
+func (b *browsePage) showDownloaded() {
+	b.ts.SetSelected(nil)
+	b.updateFilterChips()
+	b.albumOpen = false
+	b.refreshPinned()
+}
+
 // reloadWall re-runs whatever the browse page is currently showing: an open
 // album's track list (re-fetched and re-rendered in place), or the cover
 // wall's feed — a Files-tab directory listing re-read from the server, the
@@ -1146,6 +1201,8 @@ func (b *browsePage) reloadWall() {
 	case feedSearch:
 		b.fsTree.reset()
 		b.startSearch(b.searchQuery)
+	case feedPinned:
+		b.refreshPinned()
 	}
 }
 
@@ -1164,6 +1221,9 @@ func (b *browsePage) applyStartupPage() {
 		return
 	case config.StartupLatest:
 		b.refreshLatest()
+		return
+	case config.StartupDownloaded:
+		b.refreshPinned()
 		return
 	case config.StartupFavorites:
 		tag = "favorite"

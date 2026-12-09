@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/uidbz/tie/client"
+	"github.com/uidbz/tie/metadata"
 )
 
 // CueSegment identifies one track of a CUE sheet inside an audio blob. Start
@@ -83,13 +84,14 @@ func SplitTrackKey(key string) (hash string, seg *CueSegment) {
 
 // TrackKeyFromURL derives a queue key from a stream URL: its last path segment
 // plus the cue fragment. Query strings are ignored (the filehost treats them
-// as cache-busters).
+// as cache-busters). Offline queue entries are play/ links (see
+// Session.localStreamURL); playNameToKey maps those names back too.
 func TrackKeyFromURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Path == "" {
-		return path.Base(raw)
+		return playNameToKey(path.Base(raw))
 	}
-	key := path.Base(u.Path)
+	key := playNameToKey(path.Base(u.Path))
 	if frag := u.Fragment; strings.HasPrefix(frag, "cue=") {
 		if i := strings.IndexAny(frag, "&?"); i >= 0 {
 			frag = frag[:i]
@@ -97,6 +99,26 @@ func TrackKeyFromURL(raw string) string {
 		key += "#" + frag
 	}
 	return key
+}
+
+// playNameToKey maps an offline playback link name back to a queue key:
+// "<hash>.<ext>" → hash, "<hash>@cue-<startMS>-<endMS>.<ext>" →
+// "<hash>#cue=<startMS>-<endMS>". Plain hashes and other names pass through.
+func playNameToKey(name string) string {
+	if i := strings.Index(name, "@cue-"); i > 0 && metadata.IsHexHash(name[:i]) {
+		seg := name[i+len("@cue-"):]
+		if j := strings.LastIndex(seg, "."); j > 0 {
+			seg = seg[:j]
+		}
+		return name[:i] + "#cue=" + seg
+	}
+	if metadata.IsHexHash(name) {
+		return name
+	}
+	if j := strings.LastIndex(name, "."); j > 0 && metadata.IsHexHash(name[:j]) {
+		return name[:j]
+	}
+	return name
 }
 
 // CueSheet is a parsed .cue file.

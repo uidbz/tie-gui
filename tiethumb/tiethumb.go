@@ -41,10 +41,25 @@ type ThumbReader interface {
 	IsVideo() bool
 }
 
+// BlobSource serves content-addressed blobs from local disk — the offline
+// mirror's blob store implements it. When a Thumbnailer is bound to one (and
+// the bound function returns non-nil), thumbnail lookups are served from it
+// and generated thumbnails are cached into it instead of uploaded to a
+// filehost: the offline store's (hash, "thumbnail", thumbHash) relation then
+// keeps the generated thumbnail in the pin closure's prune accounting.
+type BlobSource interface {
+	Exists(hash string) bool
+	ReadAll(hash string) ([]byte, error)
+	PutBytes(hash string, data []byte) error
+}
+
 // Thumbnailer implements gallery.Thumbnailer; see the package doc.
 type Thumbnailer struct {
 	tie  func() *client.TieClient
 	host func() client.FileHost
+	// local resolves the offline blob store when the live client is the
+	// offline mirror (nil = online, use the filehost).
+	local func() BlobSource
 	// tileWidth is the gallery's target row height; thumbnails are generated
 	// at 2× that width.
 	tileWidth int
@@ -62,6 +77,20 @@ type Thumbnailer struct {
 // optional (see the struct doc).
 func New(tie func() *client.TieClient, host func() client.FileHost, tileWidth int, fallback func(info *gallery.ImageInfo) (io.ReadSeeker, error)) *Thumbnailer {
 	return &Thumbnailer{tie: tie, host: host, tileWidth: tileWidth, fallback: fallback}
+}
+
+// SetLocalBlobs binds the offline blob store resolver: f returns the store
+// backing the live client when it is an offline mirror, nil otherwise. Apps
+// that can swap between a network client and a mirror set this once; the
+// resolver is consulted per call, like tie and host.
+func (t *Thumbnailer) SetLocalBlobs(f func() BlobSource) { t.local = f }
+
+// localBlobs resolves the offline blob store for the current call.
+func (t *Thumbnailer) localBlobs() BlobSource {
+	if t.local == nil {
+		return nil
+	}
+	return t.local()
 }
 
 // FileHost resolves the filehost used to fetch tie content: the "fast" host
@@ -120,16 +149,27 @@ func (t *Thumbnailer) GetThumbnail(info *gallery.ImageInfo) (io.ReadSeeker, erro
 	// Upload and record the mapping when the entry is content-addressed:
 	// a ThumbReader, or any reader whose Path is a bare content hash (tie-fm's
 	// tie entries). The latter can always re-fetch by hash, which is what the
-	// (hash, "thumbnail", thumbHash) relation requires.
+	// (hash, "thumbnail", thumbHash) relation requires. With an offline blob
+	// store bound, the generated thumbnail is cached there and the mapping is
+	// recorded in the mirror store instead.
 	if tc := t.tie(); tc != nil {
+		owner := ""
 		if tr != nil {
-			t.upload(tc, tr, buf.Bytes(), dims)
+			owner = tr.Path()
 		} else if hash := info.Path; len(hash) == 64 && !strings.Contains(hash, "/") {
-			if _, err := UploadThumbnail(tc, t.host(), hash, buf.Bytes()); err == nil {
-				tc.Set(hash, "dimensions", []string{dims})
-			} else {
-				fmt.Println("Error uploading thumbnail:", err)
-			}
+			owner = hash
+		}
+		local := t.localBlobs()
+		if owner == "" {
+			// Not content-addressed: the generated thumbnail is display-only.
+		} else if local != nil {
+			t.cacheLocal(tc, local, owner, buf.Bytes(), dims, tr)
+		} else if tr != nil {
+			t.upload(tc, tr, buf.Bytes(), dims)
+		} else if _, err := UploadThumbnail(tc, t.host(), owner, buf.Bytes()); err == nil {
+			tc.Set(owner, "dimensions", []string{dims})
+		} else {
+			fmt.Println("Error uploading thumbnail:", err)
 		}
 	}
 	// Make dimensions available for the current session without waiting for
@@ -150,7 +190,8 @@ func (t *Thumbnailer) GetThumbnail(info *gallery.ImageInfo) (io.ReadSeeker, erro
 func (t *Thumbnailer) thumbnailReader(tr ThumbReader) (rs io.ReadSeeker, ok bool) {
 	tc := t.tie()
 	host := t.host()
-	if tc == nil || host.URL == "" {
+	local := t.localBlobs()
+	if tc == nil || (host.URL == "" && local == nil) {
 		return nil, false
 	}
 	thumbHash := tr.ThumbHash()
@@ -166,6 +207,16 @@ func (t *Thumbnailer) thumbnailReader(tr ThumbReader) (rs io.ReadSeeker, ok bool
 		// The same row may carry the dimensions; pass them along so the
 		// reader can serve DimensionProvider without another Get.
 		tr.SetThumbCache(thumbHash, client.RowFirst(row, "dimensions"))
+	}
+	if local != nil {
+		// Offline mirror: the thumbnail blob is local or absent. An absent
+		// one falls through to regeneration from the (local) original blob.
+		if data, err := local.ReadAll(thumbHash); err == nil {
+			return bytes.NewReader(data), true
+		}
+		if host.URL == "" {
+			return nil, false
+		}
 	}
 	r, err := getlib.ReadFile(client.HTTPClientFor(host), host.URL, thumbHash)
 	if err != nil {
@@ -193,6 +244,49 @@ func (t *Thumbnailer) upload(tc *client.TieClient, tr ThumbReader, jpegBytes []b
 		return
 	}
 	tr.SetThumbCache(thumbHash, dims)
+}
+
+// cacheLocal stores a generated thumbnail in the offline blob store and
+// records the (owner, "thumbnail", thumbHash) and (owner, "dimensions",
+// "WxH") mappings in the mirror store. The blob hash is the content hash of
+// the JPEG itself, so it collides with (and matches) whatever the filehost
+// cache would hold for the same bytes. Failures are logged; the generated
+// thumbnail remains usable, just uncached.
+func (t *Thumbnailer) cacheLocal(tc *client.TieClient, local BlobSource, owner string, jpegBytes []byte, dims string, tr ThumbReader) {
+	thumbHash := CacheLocalThumbnail(tc, local, owner, jpegBytes)
+	if thumbHash == "" {
+		return
+	}
+	if err := tc.Set(owner, "dimensions", []string{dims}); err != nil {
+		fmt.Println("Error saving dimensions:", err)
+		return
+	}
+	if tr != nil {
+		tr.SetThumbCache(thumbHash, dims)
+	}
+}
+
+// CacheLocalThumbnail stores a generated thumbnail in a local blob store and
+// records the (owner, "thumbnail", thumbHash) mapping through the (mirror
+// store) client. The blob hash is the content hash of the JPEG itself, so it
+// collides with — and matches — whatever the filehost cache would hold for
+// the same bytes. Returns the thumbnail hash, or "" on failure (logged).
+func CacheLocalThumbnail(tc *client.TieClient, local BlobSource, owner string, jpegBytes []byte) string {
+	pc := putlib.PutConfig{}
+	thumbHash, err := pc.AddressOf(bytes.NewReader(jpegBytes))
+	if err != nil {
+		fmt.Println("Error hashing thumbnail:", err)
+		return ""
+	}
+	if err := local.PutBytes(thumbHash, jpegBytes); err != nil {
+		fmt.Println("Error caching thumbnail offline:", err)
+		return ""
+	}
+	if err := tc.Set(owner, "thumbnail", []string{thumbHash}); err != nil {
+		fmt.Println("Error recording thumbnail mapping:", err)
+		return ""
+	}
+	return thumbHash
 }
 
 // UploadBlob stores data on host and returns its content hash. It is for

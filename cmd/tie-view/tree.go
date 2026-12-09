@@ -238,6 +238,8 @@ func (t *tieFSTree) SetShowHidden(show bool) {
 // (newer query, another directory tap, or a collection switch).
 func (t *tieFSTree) showDir(dirPath, selectHash string) {
 	var selIdx int
+	var uid client.DirUID
+	var label string
 	fetchGalleryPost(t.viewer, func() []gallery.CustomReader {
 		tc := t.ref.get()
 		dir, err := t.readDirFor(tc, dirPath)
@@ -245,10 +247,14 @@ func (t *tieFSTree) showDir(dirPath, selectHash string) {
 			fmt.Println("Error reading tie dir", dirPath, ":", err)
 			return nil
 		}
+		uid, label = dir.Uid, dirPath
 		readers, idx := t.readersFor(tc, dir, selectHash)
 		selIdx = idx
 		return readers
 	}, func(readers []gallery.CustomReader) {
+		// Only the winning fetch names the gallery's current folder (the
+		// offline "Download folder" target); a superseded one never gets here.
+		setCurTieDir(uid, label)
 		t.selectFromListing(readers, selIdx)
 	})
 }
@@ -258,6 +264,7 @@ func (t *tieFSTree) showDir(dirPath, selectHash string) {
 // is the DirUID.
 func (t *tieFSTree) showDirUID(uid client.DirUID, selectHash string) {
 	var selIdx int
+	var label string
 	fetchGalleryPost(t.viewer, func() []gallery.CustomReader {
 		tc := t.ref.get()
 		dir, err := client.ReadTieDir(tc, uid)
@@ -265,10 +272,15 @@ func (t *tieFSTree) showDirUID(uid client.DirUID, selectHash string) {
 			fmt.Println("Error reading tie dir", uid, ":", err)
 			return nil
 		}
+		label = filepath.Base(string(uid))
+		if len(dir.Paths) > 0 {
+			label = dir.Paths[0]
+		}
 		readers, idx := t.readersFor(tc, dir, selectHash)
 		selIdx = idx
 		return readers
 	}, func(readers []gallery.CustomReader) {
+		setCurTieDir(uid, label)
 		t.selectFromListing(readers, selIdx)
 	})
 }
@@ -280,6 +292,7 @@ func (t *tieFSTree) readersFor(tc *client.TieClient, dir client.Directory, selec
 	readers = make([]gallery.CustomReader, 0, len(dir.Files)+len(dir.Archives))
 	selIdx = -1
 	host := tieFileHost(tc)
+	blobs := offlineBlobs(tc)
 	for _, a := range dir.Archives {
 		hash := a.Hash
 		readers = append(readers, &tieArchiveReader{
@@ -287,7 +300,8 @@ func (t *tieFSTree) readersFor(tc *client.TieClient, dir client.Directory, selec
 			filename: a.Filename,
 			host:     host,
 			tc:       tc,
-			open:     func() { browseTieArchive(t.viewer, host, hash) },
+			blobs:    blobs,
+			open:     func() { browseTieArchive(t.viewer, host, blobs, hash) },
 		})
 	}
 	for _, f := range dir.Files {
@@ -417,7 +431,7 @@ func (t *tieFSTree) readerFor(tc *client.TieClient, hash string) *tieReader {
 	if r, ok := t.readers[hash]; ok {
 		return r
 	}
-	r := &tieReader{host: tieFileHost(tc), hash: hash}
+	r := &tieReader{host: tieFileHost(tc), blobs: offlineBlobs(tc), hash: hash}
 	t.readers[hash] = r
 	return r
 }

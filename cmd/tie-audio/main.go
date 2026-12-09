@@ -53,6 +53,11 @@ func main() {
 	if session.BackendErr != nil {
 		dialog.ShowError(fmt.Errorf("local playback unavailable, using pwplay remote: %w", session.BackendErr), w)
 	}
+	// The offline store is attached inside NewApp; report a failed open only
+	// after that (it clears the construction-time "no manager" note).
+	if session.OfflineErr != nil && cfg.Offline {
+		dialog.ShowError(fmt.Errorf("offline mode unavailable, staying online: %w", session.OfflineErr), w)
+	}
 	w.ShowAndRun()
 }
 

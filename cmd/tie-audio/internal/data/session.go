@@ -3,6 +3,7 @@
 package data
 
 import (
+	"errors"
 	"sync"
 
 	pwclient "github.com/uidbz/pwplay/client"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/config"
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/playback"
+	"github.com/uidbz/tie-gui/offline"
 	"github.com/uidbz/tie-gui/tieconfig"
 )
 
@@ -29,6 +31,13 @@ type Session struct {
 	// fell back to the pwplay remote); nil when the configured backend is
 	// in use.
 	BackendErr error
+	// Mirror is this app's offline store for the current collection (nil
+	// when the session was built without an offline manager, or the store
+	// failed to open — OfflineErr then). It answers pin lists and download
+	// actions in both modes; OfflineMode decides whether tie queries go to
+	// it instead of the server.
+	Mirror     *offline.Store
+	OfflineErr error
 
 	// archives caches resolved audio-archive track lists, keyed by
 	// "archiveHash@hostURL" (see archiveTracks). Guarded by archivesMu:
@@ -45,6 +54,11 @@ type Session struct {
 	// thumbHints remembers each listed album's thumbnail hash (from the
 	// query-expanded rows), so cover resolution skips a Get per tile.
 	thumbHints sync.Map // uid → thumbHash
+
+	// mediaTypes caches hash → media-type triple lookups for offline
+	// playback-path resolution (the local store answers cheaply, but a queue
+	// poll should not repeat even that per track).
+	mediaTypes sync.Map // hash → string
 
 	// cueData caches each album's cue discovery (parsed sheets + audio file
 	// listing), keyed "albumUID@hostURL"; cueSheets caches cue parses by
@@ -75,17 +89,50 @@ type Session struct {
 // click beside the continuous status poll — serialization keeps PlayAlbum
 // settles, queue moves and polls from interleaving.
 func NewSession(cfg config.AppConfig) *Session {
+	return NewSessionWith(cfg, nil)
+}
+
+// NewSessionWith is NewSession with the app's offline store manager. When
+// cfg.Offline is set the session binds the manager's direct-mode client for
+// the app's collection — every query, the FS tree and the tag lists answer
+// from the pinned mirror — and forces on-device playback (the pwplay-server
+// sits next to the tie server, unreachable by definition offline). A failed
+// store open falls back to the remote and records the reason in OfflineErr.
+func NewSessionWith(cfg config.AppConfig, mgr *offline.Manager) *Session {
 	tieCfg := config.LoadTieConfig(cfg.TieConfig)
 	collection := tieconfig.AppCollection(tieCfg, cfg.TieCollection, config.DefaultTieCollection)
 	pw := pwclient.New(cfg.PwplayServer)
 	s := &Session{
 		Cfg:        cfg,
-		Tie:        tieclient.NewTieClientFor(tieCfg, collection),
 		Pwplay:     pw,
 		Backend:    playback.Serialized(playback.NewPwplayRemote(pw)),
 		Collection: collection,
 	}
+	if cfg.Offline {
+		if mgr == nil {
+			s.OfflineErr = errors.New("offline store unavailable")
+		} else if store, err := mgr.Store(collection); err != nil {
+			s.OfflineErr = err
+		} else {
+			s.Mirror = store
+			s.Tie = store.Client
+		}
+	} else if mgr != nil {
+		// Online, but the mirror still answers pin lists, badges and
+		// download management. A failed open just hides those features.
+		if store, err := mgr.Store(collection); err == nil {
+			s.Mirror = store
+		} else {
+			s.OfflineErr = err
+		}
+	}
+	if s.Tie == nil {
+		s.Tie = tieclient.NewTieClientFor(tieCfg, collection)
+	}
 	backend := cfg.Backend
+	if cfg.Offline {
+		backend = config.BackendLocal
+	}
 	if backend == "" {
 		backend = config.DefaultBackend()
 	}
@@ -99,7 +146,26 @@ func NewSession(cfg config.AppConfig) *Session {
 	return s
 }
 
-// PingPwplay verifies the pwplay-server is reachable by requesting its status.
+// UseOffline attaches the offline store manager to a freshly built session,
+// before any goroutine uses it (App.NewApp; main's startup session). When
+// offline mode is on it also rebinds the tie client to the mirror — legal
+// only at construction, exactly once. Live sessions never rebind: they are
+// rebuilt (applySession) instead.
+func (s *Session) UseOffline(mgr *offline.Manager) {
+	if mgr == nil || s.Mirror != nil {
+		return
+	}
+	store, err := mgr.Store(s.Collection)
+	if err != nil {
+		s.OfflineErr = err
+		return
+	}
+	s.Mirror = store
+	s.OfflineErr = nil
+	if s.Cfg.Offline {
+		s.Tie = store.Client
+	}
+}
 func (s *Session) PingPwplay() error {
 	_, err := s.Pwplay.Status()
 	return err

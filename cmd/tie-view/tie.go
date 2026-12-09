@@ -21,6 +21,7 @@ import (
 	"github.com/uidbz/tie/io/getlib"
 
 	"github.com/uidbz/tie-gui/gallery"
+	"github.com/uidbz/tie-gui/offline"
 	"github.com/uidbz/tie-gui/tiethumb"
 )
 
@@ -111,6 +112,14 @@ type tieReader struct {
 	tags      []string
 	rating    int
 	tagsKnown bool
+	// blobs is the offline mirror's blob store when this reader was built
+	// through an offline (direct-mode) client: content is then read from
+	// disk by hash — there is no filehost — and only pinned hashes resolve.
+	blobs *offline.BlobStore
+	// mediaType is the blob's media-type triple ("video/mp4"), taken from
+	// the query row when known; it lets offline video playback name its
+	// local file with the extension libmpv needs.
+	mediaType string
 }
 
 // setTags replaces the cached tag list and marks the cache known.
@@ -166,6 +175,17 @@ func (t *tieReader) IsVideo() bool { return t.isVideo }
 // for this entry so libmpv can stream without downloading the blob first.
 // The tie filehost URL scheme is: baseURL + "/" + contentHash.
 func (t *tieReader) StreamURL() string {
+	if t.blobs != nil {
+		// Offline: libmpv can play the pinned blob straight from disk when
+		// its media type names an extension; otherwise the caller falls
+		// back to copying GetReader's bytes to a temp file.
+		if ext := offline.MediaTypeExt(t.mediaType); ext != "" {
+			if p, err := t.blobs.PlaybackPath(t.hash, ext); err == nil {
+				return p
+			}
+		}
+		return ""
+	}
 	if t.host.URL == "" {
 		return ""
 	}
@@ -198,6 +218,14 @@ func (t *tieReader) GetReader() (io.ReadSeeker, error) {
 	var err error
 	var r io.Reader
 	if t.seeker == nil {
+		if t.blobs != nil {
+			// Offline mirror: the pinned blob is on disk; nothing to fetch.
+			data, berr := t.blobs.ReadAll(t.hash)
+			if berr != nil {
+				return nil, fmt.Errorf("blob not available offline: %w", berr)
+			}
+			return bytes.NewReader(data), nil
+		}
 		r, err = getlib.ReadFile(t.httpClient(), t.host.URL, t.hash)
 		if err == nil {
 			t.data, err = io.ReadAll(r)
@@ -218,7 +246,10 @@ type tieDirReader struct {
 	uid  client.DirUID
 	tc   *client.TieClient
 	host client.FileHost
-	open func()
+	// blobs is the offline mirror's blob store when built offline (see
+	// tieReader.blobs); preview readers inherit it.
+	blobs *offline.BlobStore
+	open  func()
 }
 
 func (t *tieDirReader) Path() string {
@@ -250,7 +281,7 @@ func (t *tieDirReader) Previews() ([]gallery.CustomReader, error) {
 		if !isImageFile(f) {
 			continue
 		}
-		readers = append(readers, &tieReader{host: t.host, hash: f.Uid, filename: f.Filename})
+		readers = append(readers, &tieReader{host: t.host, blobs: t.blobs, hash: f.Uid, filename: f.Filename})
 	}
 	return readers, nil
 }
@@ -264,10 +295,14 @@ func (t *tieDirReader) Previews() ([]gallery.CustomReader, error) {
 // stored as the cover for next time. Swiping the tile cycles through the
 // members (PreviewProvider).
 type tieArchiveReader struct {
-	hash      string
-	filename  string
-	host      client.FileHost
-	tc        *client.TieClient
+	hash     string
+	filename string
+	host     client.FileHost
+	tc       *client.TieClient
+	// blobs is the offline mirror's blob store when built offline (see
+	// tieReader.blobs): the archive blob and its cover thumbnail are read
+	// from disk, and cover generation never uploads.
+	blobs     *offline.BlobStore
 	thumbHash string // cover thumbnail hash, from expanded query attrs or after StoreCoverThumbnail
 	open      func()
 }
@@ -302,7 +337,13 @@ func (t *tieArchiveReader) Previews() ([]gallery.CustomReader, error) {
 	archiveFetchSem <- struct{}{}
 	defer func() { <-archiveFetchSem }()
 
-	data, err := tiethumb.FetchBlob(t.host, t.hash)
+	var data []byte
+	var err error
+	if t.blobs != nil {
+		data, err = t.blobs.ReadAll(t.hash)
+	} else {
+		data, err = tiethumb.FetchBlob(t.host, t.hash)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +379,13 @@ func (t *tieArchiveReader) CoverThumbnail() (io.ReadSeeker, error) {
 		}
 		t.thumbHash = thumbHash
 	}
-	data, err := tiethumb.FetchBlob(t.host, thumbHash)
+	var data []byte
+	var err error
+	if t.blobs != nil {
+		data, err = t.blobs.ReadAll(thumbHash)
+	} else {
+		data, err = tiethumb.FetchBlob(t.host, thumbHash)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +397,14 @@ func (t *tieArchiveReader) CoverThumbnail() (io.ReadSeeker, error) {
 // mapping. Failures are logged; the generated thumbnail remains usable,
 // just uncached.
 func (t *tieArchiveReader) StoreCoverThumbnail(jpegBytes []byte) {
+	if t.blobs != nil {
+		// Offline mirror: cache the generated cover in the local blob store
+		// and record the mapping there; there is no filehost to upload to.
+		if thumbHash := tiethumb.CacheLocalThumbnail(t.tc, t.blobs, t.hash, jpegBytes); thumbHash != "" {
+			t.thumbHash = thumbHash
+		}
+		return
+	}
 	thumbHash, err := tiethumb.UploadThumbnail(t.tc, t.host, t.hash, jpegBytes)
 	if err != nil {
 		fmt.Println("Error storing archive cover thumbnail:", err)
@@ -392,17 +447,28 @@ func (a *archiveMemberReader) GetReader() (io.ReadSeeker, error) {
 // browseTieArchive fetches an archive blob and replaces the gallery with its
 // image members, mirroring how a directory listing is shown. The blob is read
 // once and shared across the member readers.
-func browseTieArchive(viewer *gallery.Gallery, host client.FileHost, hash string) {
+func browseTieArchive(viewer *gallery.Gallery, host client.FileHost, blobs *offline.BlobStore, hash string) {
+	clearCurTieDir() // the gallery now lists archive members, not a folder
 	fetchGallery(viewer, func() []gallery.CustomReader {
-		r, err := getlib.ReadFile(client.HTTPClientFor(host), host.URL, hash)
-		if err != nil {
-			fmt.Println("Error fetching archive", hash, ":", err)
-			return nil
-		}
-		data, err := io.ReadAll(r)
-		if err != nil {
-			fmt.Println("Error reading archive", hash, ":", err)
-			return nil
+		var data []byte
+		if blobs != nil {
+			var err error
+			data, err = blobs.ReadAll(hash)
+			if err != nil {
+				fmt.Println("Error reading offline archive", hash, ":", err)
+				return nil
+			}
+		} else {
+			r, err := getlib.ReadFile(client.HTTPClientFor(host), host.URL, hash)
+			if err != nil {
+				fmt.Println("Error fetching archive", hash, ":", err)
+				return nil
+			}
+			data, err = io.ReadAll(r)
+			if err != nil {
+				fmt.Println("Error reading archive", hash, ":", err)
+				return nil
+			}
 		}
 		members, err := archivelib.List(bytes.NewReader(data))
 		if err != nil {
@@ -468,6 +534,7 @@ func classifyTieRow(row client.Row) tieRowKind {
 // untagged images are included; ordering is by tag-date (the last import
 // time), so a re-imported image resurfaces at the top.
 func latestFromTie(viewer *gallery.Gallery, tc *client.TieClient, browseDir func(client.DirUID)) {
+	clearCurTieDir()
 	spec := client.QuerySpec{
 		Terms:   []string{client.TieImageFile.String()},
 		Filter:  string(client.RelType),
@@ -491,6 +558,7 @@ func latestFromTie(viewer *gallery.Gallery, tc *client.TieClient, browseDir func
 // results. Tagged image directories in the results become browsable
 // entries: opening one calls browseDir with the directory's UID.
 func readFromTie(viewer *gallery.Gallery, tc *client.TieClient, include, exclude []string, filter string, browseDir func(client.DirUID)) {
+	clearCurTieDir()
 	if len(include) == 0 {
 		return
 	}
@@ -523,23 +591,26 @@ func readFromTie(viewer *gallery.Gallery, tc *client.TieClient, include, exclude
 // Rows that classify as tieRowSkip are dropped.
 func buildReaders(viewer *gallery.Gallery, tc *client.TieClient, rows []client.Row, browseDir func(client.DirUID)) []gallery.CustomReader {
 	host := tieFileHost(tc)
+	blobs := offlineBlobs(tc)
 	readers := make([]gallery.CustomReader, 0, len(rows))
 	for _, row := range rows {
 		switch classifyTieRow(row) {
 		case tieRowFile:
 			readers = append(readers, &tieReader{
 				host:       host,
+				blobs:      blobs,
 				hash:       row.Key,
 				thumbHash:  client.RowFirst(row, "thumbnail"),
 				dimensions: client.RowFirst(row, "dimensions"),
 				filename:   client.RowFirst(row, "filename"),
+				mediaType:  client.RowFirst(row, client.RelMediaType),
 				tags:       client.RowValues(row, "tag"),
 				rating:     rowRating(row),
 				tagsKnown:  true,
 			})
 		case tieRowDir:
 			uid := client.DirUID(row.Key)
-			readers = append(readers, &tieDirReader{uid: uid, tc: tc, host: host, open: func() { browseDir(uid) }})
+			readers = append(readers, &tieDirReader{uid: uid, tc: tc, host: host, blobs: blobs, open: func() { browseDir(uid) }})
 		case tieRowArchive:
 			hash := row.Key
 			readers = append(readers, &tieArchiveReader{
@@ -547,15 +618,18 @@ func buildReaders(viewer *gallery.Gallery, tc *client.TieClient, rows []client.R
 				filename:  client.RowFirst(row, "filename"),
 				host:      host,
 				tc:        tc,
+				blobs:     blobs,
 				thumbHash: client.RowFirst(row, "thumbnail"),
-				open:      func() { browseTieArchive(viewer, host, hash) },
+				open:      func() { browseTieArchive(viewer, host, blobs, hash) },
 			})
 		case tieRowVideo:
 			readers = append(readers, &tieReader{
-				host:     host,
-				hash:     row.Key,
-				filename: client.RowFirst(row, "filename"),
-				isVideo:  true,
+				host:      host,
+				blobs:     blobs,
+				hash:      row.Key,
+				filename:  client.RowFirst(row, "filename"),
+				mediaType: client.RowFirst(row, client.RelMediaType),
+				isVideo:   true,
 			})
 		}
 	}
@@ -652,6 +726,7 @@ type galleryFilter struct {
 // client-side over the expanded rows. It calls ReadCustomAsync; the caller is
 // responsible for viewer.ChangeGallery().
 func queryGallery(viewer *gallery.Gallery, tc *client.TieClient, gf galleryFilter, browseDir func(client.DirUID)) {
+	clearCurTieDir()
 	spec := client.QuerySpec{Reverse: true, Expand: true, Limit: -1}
 	imageScope := client.TieImageFile.String()
 	tieType := string(client.RelType)

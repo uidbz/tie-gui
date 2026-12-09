@@ -22,6 +22,7 @@ import (
 
 	"github.com/uidbz/tie-gui/gallery"
 	"github.com/uidbz/tie-gui/mpvplayer"
+	"github.com/uidbz/tie-gui/offline"
 	"github.com/uidbz/tie-gui/tagselection"
 	"github.com/uidbz/tie-gui/tieconfig"
 	"github.com/uidbz/tie-gui/tiethumb"
@@ -75,6 +76,20 @@ func main() {
 	activeName := tieconfig.AppCollection(tieConfig, myApp.Preferences().String(prefTieCollection), "images")
 	tieClient := newTieRef(client.NewTieClientFor(tieConfig, activeName))
 
+	// Offline mode: open the mirror store for the active collection. The
+	// store is open in BOTH modes — online it answers the pin manifest (the
+	// download/remove actions), offline it is the data source. A failed
+	// open only disables offline mode; the app runs online as usual. When
+	// the preference says offline and the store opened, start with the
+	// mirror client bound (before any fetch uses tieClient).
+	offMgr = offline.NewManager(offlineDir())
+	if err := openOffline(activeName); err != nil {
+		fmt.Println("offline store unavailable:", err)
+	} else if myApp.Preferences().Bool(prefOffline) {
+		offlineOn.Store(true)
+		tieClient.swap(offStore.Load().Client)
+	}
+
 	tagger := newImageTagger(myWindow, tieClient)
 	// taggerOverlay is a persistent border container that anchors the tag
 	// panel to the bottom of the image view. It is added to viewer.Content
@@ -121,7 +136,7 @@ func main() {
 			t.Viewer.ChangeImage(t.Info)
 		}
 	})
-	viewer.Thumbnailer = tiethumb.New(
+	tieThumb := tiethumb.New(
 		func() *client.TieClient { return tieClient.get() },
 		func() client.FileHost { return tieFileHost(tieClient.get()) },
 		int(config.General.TileWidth),
@@ -134,6 +149,19 @@ func main() {
 			info.ThumbnailIsScaled = true
 			return folderIcon(int(config.General.TileWidth) * 2), nil
 		})
+	// Offline mode: thumbnail lookups come from the mirror's blob store,
+	// and generated thumbnails are cached there instead of uploaded (there
+	// is no filehost to upload to). Online, the filehost cache is used.
+	tieThumb.SetLocalBlobs(func() tiethumb.BlobSource {
+		if !offlineOn.Load() {
+			return nil
+		}
+		if s := offStore.Load(); s != nil {
+			return s.Blobs
+		}
+		return nil
+	})
+	viewer.Thumbnailer = tieThumb
 	toggleTagger := func() {
 		if tagger.hash == "" {
 			// Local image: it has no tie subject, so there is nothing to
@@ -220,6 +248,11 @@ func main() {
 		}
 	}
 
+	// browseDir and setOffline are declared here so the menu closure below
+	// can reference them; both are assigned once their dependencies exist.
+	var browseDir func(client.DirUID)
+	var setOffline func(bool)
+
 	viewer.MenuItems = func() []*fyne.MenuItem {
 		label := "Show hidden directories"
 		if fsTree.showHidden {
@@ -229,14 +262,59 @@ func main() {
 		if quickEnabled {
 			quickLabel = "Quick tagging mode ✓"
 		}
-		return []*fyne.MenuItem{
+		items := []*fyne.MenuItem{
 			fyne.NewMenuItem(quickLabel, func() { setQuickTagging(!quickEnabled) }),
 			fyne.NewMenuItem(label, func() {
 				fsTree.SetShowHidden(!fsTree.showHidden)
 			}),
 		}
+		// Offline mode: the whole-app toggle, the download actions for the
+		// image/folder in view (online only — pinning needs the remote),
+		// and the pinned-content gallery.
+		offLabel := "Work offline"
+		if offlineOn.Load() {
+			offLabel = "Work offline ✓"
+		}
+		items = append(items, fyne.NewMenuItem(offLabel, func() {
+			if setOffline != nil {
+				setOffline(!offlineOn.Load())
+			}
+		}))
+		if s := offStore.Load(); s != nil {
+			if !offlineOn.Load() {
+				if curReader != nil {
+					if s.IsPinned(curReader.hash) {
+						items = append(items, fyne.NewMenuItem("Remove image download", func() {
+							if sync := newOfflineSync(tieClient); sync != nil {
+								removeDownload(myWindow, sync, curReader.hash, nil)
+							}
+						}))
+					} else {
+						hash := curReader.hash
+						name := curReader.DisplayName()
+						items = append(items, fyne.NewMenuItem("Download image", func() {
+							if sync := newOfflineSync(tieClient); sync != nil {
+								pinDownload(myWindow, sync, pinTarget{uid: hash, label: name}, nil)
+							}
+						}))
+					}
+				}
+				if uid, dirLabel := getCurTieDir(); uid != "" {
+					uid := uid
+					items = append(items, fyne.NewMenuItem("Download folder "+dirLabel, func() {
+						if sync := newOfflineSync(tieClient); sync != nil {
+							pinDownload(myWindow, sync, pinTarget{uid: string(uid), isDir: true, label: dirLabel}, nil)
+						}
+					}))
+				}
+			}
+			items = append(items, fyne.NewMenuItem("Show downloaded", func() {
+				showDownloaded(viewer, browseDir)
+			}))
+		}
+		return items
 	}
-	browseDir := func(uid client.DirUID) { fsTree.showDirUID(uid, "") }
+	browseDir = func(uid client.DirUID) { fsTree.showDirUID(uid, "") }
 	quickEditor, refreshQuickEditor := makeQuickTagEditor(myWindow, quickCfgPath, quickCfg,
 		func() ([]string, string) { return collectionNames(tieClient.get().Config), activeCollection() },
 		applyQuickTagConfig)
@@ -253,13 +331,57 @@ func main() {
 	// their (still valid) old client and their replies are dropped by the
 	// generation bump below — the old in-place struct overwrite raced them.
 	onSwitchCollection := func(cfg client.Config, name string) {
-		tieClient.swap(client.NewTieClientFor(cfg, name))
+		tieConfig = cfg
 		activeName = name
 		myApp.Preferences().SetString(prefTieCollection, name)
+		// Rebind the mirror for the new collection. If it cannot open,
+		// offline mode drops: better online on the new collection than
+		// stuck on the old mirror.
+		if err := openOffline(name); err != nil {
+			fmt.Println("offline store unavailable:", err)
+			offlineOn.Store(false)
+			myApp.Preferences().SetBool(prefOffline, false)
+		}
+		if offlineOn.Load() {
+			tieClient.swap(offStore.Load().Client)
+		} else {
+			tieClient.swap(client.NewTieClientFor(cfg, name))
+		}
 		galleryGen.Add(1) // supersede every in-flight gallery fetch
 		fsTree.reset()    // drop cached listings/readers of the old collection
+		clearCurTieDir()
 	}
-	sidebar := makeSidebar(myWindow, viewer, tieClient, fsTree, browseDir, tagger, quickEditor, activeCollection, onSwitchCollection, onCollectionChanged)
+	sidebar, reloadTags, refreshGallery := makeSidebar(myWindow, viewer, tieClient, fsTree, browseDir, tagger, quickEditor, activeCollection, onSwitchCollection, onCollectionChanged)
+
+	// setOffline flips the whole app between the live tie client and the
+	// collection's local mirror: the swap point is the tieRef, so in-flight
+	// fetches keep their (old) client and the generation bump drops their
+	// replies — exactly the collection-switch pattern.
+	setOffline = func(on bool) {
+		if on == offlineOn.Load() {
+			return
+		}
+		if on {
+			s := offStore.Load()
+			if s == nil {
+				if err := openOffline(activeName); err != nil {
+					dialog.ShowError(fmt.Errorf("offline store unavailable: %w", err), myWindow)
+					return
+				}
+				s = offStore.Load()
+			}
+			tieClient.swap(s.Client)
+		} else {
+			tieClient.swap(client.NewTieClientFor(tieConfig, activeName))
+		}
+		offlineOn.Store(on)
+		myApp.Preferences().SetBool(prefOffline, on)
+		galleryGen.Add(1)
+		fsTree.reset()
+		clearCurTieDir()
+		reloadTags(true) // the tag registry now answers from the other store
+		refreshGallery()
+	}
 	viewer.Sidebar = sidebar
 	// On a phone-width window the sidebar is a slide-over drawer rather than a
 	// split pane: a split leaves the tag list and the grid both too narrow to
@@ -429,6 +551,13 @@ func main() {
 
 	myWindow.Resize(fyne.NewSize(config.General.DefaultWidth, config.General.DefaultHeight))
 
+	// Release the offline mirror stores (direct-mode file locks) on close.
+	myWindow.SetOnClosed(func() {
+		if offMgr != nil {
+			offMgr.Close()
+		}
+	})
+
 	myWindow.ShowAndRun()
 }
 
@@ -485,8 +614,11 @@ func applyStartupPage(viewer *gallery.Gallery, tc *client.TieClient, browseDir f
 // the connection and quick tag settings. onSwitchCollection rebinds the live
 // client to a collection (and remembers it) when the user picks or applies
 // one in the settings editor; onCollectionChanged runs after either, once
-// the tag list reload has been kicked off.
-func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTree *tieFSTree, browseDir func(client.DirUID), tagger *imageTagger, quickEditor fyne.CanvasObject, activeCollection func() string, onSwitchCollection func(client.Config, string), onCollectionChanged func()) *container.AppTabs {
+// the tag list reload has been kicked off. The extra returns let main re-run
+// the tag lists and the current gallery query after an offline-mode flip
+// (same need as a collection switch: every answer now comes from the other
+// client).
+func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTree *tieFSTree, browseDir func(client.DirUID), tagger *imageTagger, quickEditor fyne.CanvasObject, activeCollection func() string, onSwitchCollection func(client.Config, string), onCollectionChanged func()) (*container.AppTabs, func(bool), func()) {
 	tagWidget, reloadTags, refreshGallery := makeTagSidebar(window, viewer, ref, browseDir, tagger, fsTree.refresh)
 	// Pull-to-refresh on the grid retries both feeds: the tag registry and
 	// the tree. This is the recovery path when the app started before the
@@ -507,7 +639,7 @@ func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTre
 		container.NewTabItem("Tags", tagWidget),
 		container.NewTabItem("Files", fsTree.tree),
 		makeSettingsTab(ref, activeCollection, onSwitchCollection, onApply, quickEditor),
-	)
+	), reloadTags, refreshGallery
 }
 
 // collectionNames returns the sorted collection names of a tie config.

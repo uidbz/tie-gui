@@ -21,6 +21,7 @@ import (
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/data"
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/history"
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/playback"
+	"github.com/uidbz/tie-gui/offline"
 )
 
 // shellWindow wraps the real window so every SetContent keeps the transport
@@ -197,6 +198,10 @@ type App struct {
 	live     atomic.Pointer[data.Session]
 	// sessionGen guards concurrent applySession rebuilds (UI goroutine only).
 	sessionGen int
+	// offMgr owns this process's offline stores (the pinned-mirror .tie
+	// files + blob stores); the direct-mode lock means exactly one open
+	// store per collection, shared across session rebuilds.
+	offMgr *offline.Manager
 }
 
 // setSession installs a (new) session everywhere the App holds one.
@@ -213,7 +218,7 @@ func (a *App) applySession(cfg config.AppConfig) {
 	a.sessionGen++
 	gen := a.sessionGen
 	go func() {
-		s := data.NewSession(cfg)
+		s := data.NewSessionWith(cfg, a.offMgr)
 		fyne.Do(func() {
 			if gen != a.sessionGen {
 				return // superseded by a newer rebuild
@@ -221,6 +226,20 @@ func (a *App) applySession(cfg config.AppConfig) {
 			a.adoptSession(s)
 		})
 	}()
+}
+
+// setOfflineMode toggles offline mode: the flag is persisted, then the
+// session is rebuilt against the pinned mirror (or back to the tie server).
+// The offline store manager is shared across the rebuild, so the direct-mode
+// file lock never collides with itself.
+func (a *App) setOfflineMode(on bool) {
+	cfg := a.session.Cfg
+	cfg.Offline = on
+	if err := config.Save(cfg); err != nil {
+		dialog.ShowError(err, a.win)
+		return
+	}
+	a.applySession(cfg)
 }
 
 // adoptSession installs a freshly built session everywhere. Sessions are
@@ -247,6 +266,10 @@ func (a *App) adoptSession(s *data.Session) {
 	a.browse.onSessionSwapped()
 	if s.BackendErr != nil {
 		dialog.ShowError(fmt.Errorf("local playback unavailable, using pwplay remote: %w", s.BackendErr), a.win)
+	}
+	if s.OfflineErr != nil && s.Cfg.Offline {
+		// The mirror failed to open: the session fell back to the server.
+		dialog.ShowError(fmt.Errorf("offline mode unavailable, staying online: %w", s.OfflineErr), a.win)
 	}
 }
 
@@ -354,6 +377,11 @@ func (k *historyKicker) setCover(image.Image) {}
 func NewApp(win fyne.Window, session *data.Session) *App {
 	a := &App{platform: gallery.NewPlatform()}
 	a.setSession(session)
+	// The offline store manager is process-scoped: main's startup session is
+	// built before any App exists, so adopt the manager into it here (legal
+	// only at construction — live sessions rebuild instead).
+	a.offMgr = offline.NewManager(offlineDir())
+	session.UseOffline(a.offMgr)
 	a.covers = newCoverStore(session)
 	a.compact = compactForWidth(session.Cfg.Layout, a.platform, canvasWidth(win))
 
@@ -447,6 +475,9 @@ func NewApp(win fyne.Window, session *data.Session) *App {
 	// the playlist as soon as a play/enqueue action is pressed.
 	a.browse.queue = a.queue
 	a.browse.showPlaylist = a.showQueueView
+	// The ☰ "Work offline" switch flips the whole app between the tie
+	// server and the pinned mirror by rebuilding the session.
+	a.browse.setOffline = a.setOfflineMode
 	// The Settings tab lives in the sidebar (Tags / Files / Settings, like
 	// tie-view); the same tab item is reused to open the settings view.
 	settingsTab := a.buildSettingsTab()
@@ -522,6 +553,10 @@ func NewApp(win fyne.Window, session *data.Session) *App {
 		// spool, when tie is unreachable) before exit.
 		if a.recorder != nil {
 			a.recorder.Stop(shutdownTimeout)
+		}
+		// Release the offline stores' direct-mode file locks.
+		if a.offMgr != nil {
+			_ = a.offMgr.Close()
 		}
 	})
 	a.player.Start()
