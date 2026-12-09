@@ -103,6 +103,7 @@ type TieBrowser struct {
 	sceneMu   sync.Mutex
 	scenePage *scene3.Page
 	sceneInit <-chan struct{}
+	sceneLive *hostkit.LivePage
 }
 
 func newTieBrowser(a fyne.App, win fyne.Window, tc *client.TieClient, store *tiestore.Store) *TieBrowser {
@@ -198,6 +199,7 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 	t.sceneMu.Lock()
 	t.scenePage = nil
 	t.sceneInit = nil
+	t.sceneLive = nil
 	t.sceneMu.Unlock()
 	_, issues, err := scene.DecodeValidated(p.Body, t.reg.Registry)
 	if err != nil {
@@ -262,6 +264,7 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 			if t.scenePage == live.Page {
 				t.scenePage = nil
 				t.sceneInit = nil
+				t.sceneLive = nil
 			}
 			t.sceneMu.Unlock()
 		})
@@ -269,6 +272,7 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 	t.sceneMu.Lock()
 	t.scenePage = live.Page
 	t.sceneInit = live.InitDone
+	t.sceneLive = live
 	t.sceneMu.Unlock()
 	return nil
 }
@@ -279,6 +283,23 @@ func (t *TieBrowser) currentScene() (*scene3.Page, <-chan struct{}) {
 	t.sceneMu.Lock()
 	defer t.sceneMu.Unlock()
 	return t.scenePage, t.sceneInit
+}
+
+// openSceneForTest runs the real renderScene path and returns the hostkit page
+// for the conformance suite. Test-only; production code uses the browser's
+// navigation lifecycle.
+func (t *TieBrowser) openSceneForTest(req hostkit.Request) (*hostkit.LivePage, error) {
+	p := &browser.Page{
+		URL: req.URL, Kind: browser.KindScene,
+		Body: req.Document, Script: req.Script, ScriptErr: req.ScriptErr,
+		Version: "test", Writable: false,
+	}
+	if err := t.renderScene(t.browser, p); err != nil {
+		return nil, err
+	}
+	t.sceneMu.Lock()
+	defer t.sceneMu.Unlock()
+	return t.sceneLive, nil
 }
 
 // saveThumbnail renders the saved scene offscreen and stores a preview blob.

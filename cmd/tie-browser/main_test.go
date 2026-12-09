@@ -17,6 +17,7 @@ import (
 	"github.com/uidbz/fynerisor/browser"
 	"github.com/uidbz/fynerisor/gui/scene3"
 	"github.com/uidbz/fynerisor/gui/scene3/hostkit"
+	"github.com/uidbz/fynerisor/gui/scene3/hostkit/hosttest"
 	"github.com/uidbz/fynerisor/scene"
 	"github.com/uidbz/fynerisor/scene/handlers"
 	tiestore "github.com/uidbz/fynerisor/scene/store/tie"
@@ -568,4 +569,19 @@ func TestSplitQuery(t *testing.T) {
 	if len(exclude) != 2 || exclude[0] != "private" || exclude[1] != "draft" {
 		t.Fatalf("exclude = %v", exclude)
 	}
+}
+
+// TestHostkitConformance runs the shared host contract through the real
+// tie-browser renderScene path.
+func TestHostkitConformance(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := test.NewWindow(nil)
+	w.Resize(fyne.NewSize(480, 320))
+
+	cfg := client.TestingConfig()
+	tc := client.NewTieClient(cfg)
+	tb := newTieBrowser(a, w, tc, tiestore.New(tc))
+
+	hosttest.Run(t, tb.openSceneForTest)
 }
