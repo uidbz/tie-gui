@@ -72,12 +72,31 @@ func TestEntryReaderFor(t *testing.T) {
 	}
 }
 
+// waitReloadUI is waitReload while serving the UI queue: the async reload
+// publishes its listing via fyne.Do, which this (UI) goroutine must pump or
+// the fetch goroutine would wait on it forever.
+func waitReloadUI(fm *FileManager) {
+	done := make(chan struct{})
+	go func() {
+		fm.waitReload()
+		close(done)
+	}()
+	for {
+		pumpUI()
+		select {
+		case <-done:
+			return
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+}
+
 // TestPreviewToggle swaps the pane between the table and the preview grid:
 // the toolbar action builds the embedded gallery on first use, feeds it the
 // pane's listing (non-media files excluded), and Escape on the grid leaves
 // preview mode.
 func TestPreviewToggle(t *testing.T) {
-	test.NewApp()
+	newTestApp(t)
 	win := test.NewWindow(nil)
 
 	dir := t.TempDir()
@@ -94,7 +113,7 @@ func TestPreviewToggle(t *testing.T) {
 	ops := fs.NewOperations(registry)
 	cfg := config.Default()
 	fm := NewFileManager(dir, registry, ops, &cfg, win)
-	fm.waitReload() // initial listing loads off the UI goroutine
+	waitReloadUI(fm) // initial listing loads off the UI goroutine
 
 	galCfg := testGalleryConfig()
 	galCfg.General.ThumbnailDir = t.TempDir()
@@ -109,6 +128,7 @@ func TestPreviewToggle(t *testing.T) {
 	}
 
 	fm.preview.toggle()
+	settleGallery(fm.preview.gallery) // placement + thumbnail workers land here
 	if !fm.preview.on {
 		t.Fatal("preview did not turn on")
 	}
@@ -125,10 +145,9 @@ func TestPreviewToggle(t *testing.T) {
 	if got := fm.preview.gallery.ImageCount(); got != 2 {
 		t.Fatalf("ImageCount = %d, want 2 (pic.jpg + sub/)", got)
 	}
-	// Let tile placement and the thumbnail workers settle before teardown:
-	// the test driver runs fyne.Do inline, so worker write-backs would
-	// otherwise race the next test.
-	time.Sleep(500 * time.Millisecond)
+	// Let tile placement and the thumbnail workers settle: their write-backs
+	// are queued to this (UI) goroutine and run during the settle.
+	settleGallery(fm.preview.gallery)
 
 	// Escape on the grid backs out of preview mode.
 	if !fm.PreviewHandlesKey(&fyne.KeyEvent{Name: fyne.KeyEscape}) {
@@ -143,17 +162,17 @@ func TestPreviewToggle(t *testing.T) {
 
 	// Toggling back on re-feeds the gallery from the (unchanged) listing.
 	fm.preview.toggle()
+	settleGallery(fm.preview.gallery)
 	if got := fm.preview.gallery.ImageCount(); got != 2 {
 		t.Fatalf("ImageCount after re-toggle = %d, want 2", got)
 	}
-	time.Sleep(500 * time.Millisecond)
 }
 
 // TestPreviewTapAssociation checks that tapping an image or video tile in
 // preview mode opens the configured file association instead of the built-in
 // viewers, and that tiles keep their built-in behavior without one.
 func TestPreviewTapAssociation(t *testing.T) {
-	test.NewApp()
+	newTestApp(t)
 	win := test.NewWindow(nil)
 	targets := captureLaunch(t)
 
@@ -164,12 +183,13 @@ func TestPreviewTapAssociation(t *testing.T) {
 	ops := fs.NewOperations(registry)
 	cfg := config.Default()
 	fm := NewFileManager(dir, registry, ops, &cfg, win)
-	fm.waitReload() // initial listing loads off the UI goroutine
+	waitReloadUI(fm) // initial listing loads off the UI goroutine
 
 	galCfg := testGalleryConfig()
 	galCfg.General.ThumbnailDir = t.TempDir()
 	fm.InitPreview(galCfg, nil)
 	fm.preview.setOn(true)
+	settleGallery(fm.preview.gallery) // the grid feed places on a goroutine
 
 	pic := fs.Entry{Name: "pic.jpg", Path: filepath.Join(dir, "pic.jpg")}
 	tile := func(e fs.Entry) *gallery.Tile {
@@ -213,5 +233,5 @@ func TestPreviewTapAssociation(t *testing.T) {
 	}
 
 	fm.preview.setOn(false)
-	time.Sleep(300 * time.Millisecond)
+	settleGallery(fm.preview.gallery)
 }

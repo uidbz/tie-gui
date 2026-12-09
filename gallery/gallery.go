@@ -682,6 +682,16 @@ func (viewer *Gallery) Loaded() bool {
 	return viewer.galleryLoaded
 }
 
+// WaitSettled blocks until the running page placement and every thumbnail
+// load attempt have finished. Test/embedding support: placeTiles and the
+// tile updater hand their widget mutations back via fyne.Do, so call this
+// from a NON-UI goroutine (blocking the UI goroutine would strand that
+// queued work) and then let the UI thread serve the queue.
+func (viewer *Gallery) WaitSettled() {
+	viewer.layout.placement.Wait()
+	viewer.layout.currentlyLoading.Wait()
+}
+
 func (viewer *Gallery) CurrentImageInfo() *ImageInfo {
 	return viewer.CurrentImageView.info
 }
@@ -1108,12 +1118,16 @@ func (viewer *Gallery) ChangeImage(info *ImageInfo) {
 	if info.order != -1 {
 		viewer.currentIndex = info.order
 	}
-	// Prefetch the next image off-thread. NextImage is evaluated here, on
-	// the calling (UI) goroutine, after currentIndex is updated: reading
-	// imageFiles/currentIndex from a background goroutine races with tag
-	// queries swapping viewer.imageFiles and can index out of range.
-	if next := viewer.NextImage(); next != nil && !next.InputIsVideo {
-		go func() { viewer.LoadImageToCache(next) }()
+	// Prefetch the next image off-thread, resolved here on the calling (UI)
+	// goroutine after currentIndex was updated: reading imageFiles from a
+	// background goroutine races tag queries swapping viewer.imageFiles.
+	// Only a genuinely *later* entry is prefetched — NextImage clamps to the
+	// current one at the end of the list, and re-touching the open view from
+	// a background goroutine races showGallery releasing its bitmap.
+	if viewer.currentIndex >= 0 && viewer.currentIndex+1 < len(viewer.imageFiles) {
+		if next := viewer.imageFiles[viewer.currentIndex+1]; next != nil && !next.InputIsVideo {
+			go func() { viewer.LoadImageToCache(next) }()
+		}
 	}
 	viewer.Content.Objects = []fyne.CanvasObject{viewer.CurrentImage}
 	// Float the ☰ menu button over the image so the gallery menu (image

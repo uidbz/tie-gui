@@ -1962,16 +1962,28 @@ Config file locations: `~/.config/imgview/config.toml` (Linux),
   production races with test-goroutine widget access. Tests therefore swap
   in synchronous seams (`Gallery.infoMetadataFn` for the info overlay's
   EXIF load) and wait on `placement` + `currentlyLoading` + the tile
-  updater's trailing debounce before asserting. (The `gallery` package's
-  tests still report races under `-race`; tie-audio's ui tests do not.)
-- tie-audio's ui tests instead model the UI thread: `newTestApp(t)`
-  (`internal/ui/uithread_test.go`, use it instead of `test.NewApp()`)
-  installs a driver wrapper under which `fyne.Do` from the test goroutine
-  runs inline and `fyne.Do` from any other goroutine is **queued** until the
-  test goroutine pumps it (`waitForCond`, `sleepUI`, `pumpUI`). Use those,
-  never a bare `time.Sleep`/poll loop, or queued UI work never runs. This
-  keeps `go test -race ./cmd/tie-audio/internal/ui` clean: every async feed
-  (tags, wall, Home, covers, queue polls) reports through `fyne.Do`.
+  updater's trailing debounce before asserting (`Gallery.WaitSettled()` is
+  the exported wait — call it from a non-UI goroutine, since the work it
+  waits for is queued *to* the UI thread). (The `gallery` package's own
+  tests still report races under `-race`; tie-audio's and tie-fm's ui tests
+  do not.)
+- tie-audio's and tie-fm's ui tests instead model the UI thread:
+  `newTestApp(t)` (`internal/ui/uithread_test.go`, use it instead of
+  `test.NewApp()`) installs a driver wrapper under which `fyne.Do` from the
+  test goroutine runs inline and `fyne.Do` from any other goroutine is
+  **queued** until the test goroutine pumps it (`waitForCond`, `sleepUI`,
+  `pumpUI`). Use those, never a bare `time.Sleep`/poll loop, or queued UI
+  work never runs. tie-fm's variant adds `settleGallery(g)` (pump +
+  `WaitSettled` on its own goroutine + the updater's ~120 ms trailing flush)
+  and `waitReloadUI(fm)`, used by the preview-mode tests that embed the
+  gallery. This keeps `go test -race ./cmd/tie-audio/internal/ui
+  ./cmd/tie-fm/...` clean: every async feed (tags, wall, Home, covers, queue
+  polls, preview tiles) reports through `fyne.Do`.
+- `ChangeImage` prefetches only a **strictly later** entry
+  (`currentIndex+1 < len(imageFiles)`), resolved on the UI goroutine:
+  `NextImage` clamps to the last entry, so at the end of a list it returned
+  the open image, and re-entering `LoadImageToCache` on it from the prefetch
+  goroutine raced `showGallery` releasing that view's bitmap.
 - `LoadGallery` snapshots `layout.offset` (with `imageFiles`) on the UI
   goroutine for the background `placeTiles`; `ChangeGallery`/`ChangePage`
   rewrite it there. tie-audio's `loadTags` drops a fetch superseded by a
