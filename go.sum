@@ -212,6 +212,8 @@ github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e h1:11vjAJOyA0oq
 github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/fynerisor v0.17.1-0.20261209165614-2ee731a24d66 h1:wVknnLc59YJmI28JLjeKk9n9/3NEhaFMrlH72TYNpqY=
 github.com/uidbz/fynerisor v0.17.1-0.20261209165614-2ee731a24d66/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
+github.com/uidbz/fynerisor v0.17.1-0.20261209165836-ea9dc55db587 h1:G9MOOmu5dq8IqHvHQkWcRA+cZ562mCaCSYu77QszGPQ=
+github.com/uidbz/fynerisor v0.17.1-0.20261209165836-ea9dc55db587/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/pwplay v0.3.1 h1:WlewxF57j3aasKf0EkCsBKlSyqYU11p2uc0lgOgXYHY=
 github.com/uidbz/pwplay v0.3.1/go.mod h1:xf0+TnsU08sOIEK/ezCUtjYYdp73S6uNJuuhmupAvic=
 github.com/uidbz/tie v0.12.0 h1:mHDHR0agm9sjhh6P606uXf32p6IY6/s8dqymfg/XUOU=
