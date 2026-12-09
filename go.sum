@@ -212,6 +212,8 @@ github.com/uidbz/fynerisor v0.17.1-0.20261209151550-ab009e66db6e h1:TUkiYMRsXkW2
 github.com/uidbz/fynerisor v0.17.1-0.20261209151550-ab009e66db6e/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/fynerisor v0.17.1-0.20261209153539-1c1114d244f4 h1:+8MO8mnVkT+V8uA4g9ndMN/eYdAXzM7guwmx4vWARP0=
 github.com/uidbz/fynerisor v0.17.1-0.20261209153539-1c1114d244f4/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
+github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e h1:11vjAJOyA0oqZf2eY8FdAJL5M0D9ghlVVV1zVGT1JKo=
+github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e/go.mod h1:JGhFX22j9DJrCy2i1jUr0FcznxbjUqgaG6rAC2WUTdc=
 github.com/uidbz/pwplay v0.3.1 h1:WlewxF57j3aasKf0EkCsBKlSyqYU11p2uc0lgOgXYHY=
 github.com/uidbz/pwplay v0.3.1/go.mod h1:xf0+TnsU08sOIEK/ezCUtjYYdp73S6uNJuuhmupAvic=
 github.com/ulikunitz/xz v0.5.8/go.mod h1:nbz6k7qbPmH4IRqmfOplQw/tblSgqTqBwxkY0oWt/14=

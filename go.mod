@@ -15,7 +15,7 @@ require (
 	github.com/minio/highwayhash v1.0.3
 	github.com/pelletier/go-toml/v2 v2.2.1
 	github.com/uidbz/conf v1.1.6-0.20260830150407-08bf80e17ef6
-	github.com/uidbz/fynerisor v0.17.1-0.20261209153539-1c1114d244f4
+	github.com/uidbz/fynerisor v0.17.1-0.20261209163122-9a97caa5c39e
 	github.com/uidbz/pwplay v0.3.1
 	github.com/uidbz/tie v0.9.0
 )
