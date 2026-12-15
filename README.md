@@ -34,12 +34,14 @@ gallery/                shared gallery library: layout engine, tile widget,
                         image view, platform abstraction, config
 tagselection/           tag-picker widget (used by tie-view and tie-fm)
 mpvplayer/              libmpv video player widget
-third_party/fyne/       vendored Fyne fork (git submodule, "imgview" branch)
+third_party/fyne/       vendored Fyne fork (git submodule, "tie" branch)
 docs/                   user and developer documentation
 ```
 
-The Fyne fork adds `canvas.GLVideo` (libmpv video embedding), Android
-system-bar control, and platform-tuned texture-cache lifetimes. It is
+The Fyne fork's [`tie`](https://github.com/uidbz/fyne/tree/tie) branch is
+upstream Fyne `develop` with `canvas.GLVideo` (libmpv video embedding),
+drag and drop between widgets, windows and applications, Android fullscreen
+and media session support, and platform-tuned texture-cache lifetimes. It is
 vendored as a **git submodule**; `go.mod` points at it via a `replace`
 directive, so the submodule must be checked out before building.
 

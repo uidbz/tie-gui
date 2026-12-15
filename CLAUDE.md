@@ -32,7 +32,7 @@ Fyne fork — hence the monorepo.
 | `tieconfig/` | Shared tie client config: Android-safe path resolution (`Dir`/`ResolvePath`/`Load`), the `[Collections.*]` connection editor (`Editor`), and per-app collection resolution (`AppCollection`) |
 | `offline/` | Shared offline mode: a real `.tie` collection opened in tie **direct mode** holding the closure of pinned subjects, a content-addressed blob store, the sync engine, and a refcounted store registry (see "Offline mode") |
 | `tiethumb/` | Shared filehost-backed `gallery.Thumbnailer` (tie relation `(hash, "thumbnail", thumbHash)` + `dimensions`), used by tie-view and tie-fm's preview grid; the tie client and filehost resolve per call so collection/config switches need no rewiring |
-| `third_party/fyne/` | Vendored Fyne fork — **git submodule** tracking the `imgview` branch of `github.com/uidbz/fyne` (replace directive in go.mod) |
+| `third_party/fyne/` | Vendored Fyne fork — **git submodule** tracking the `tie` branch of `github.com/uidbz/fyne` (replace directive in go.mod) |
 | `third_party/terminal/` | Vendored `fyne-io/terminal` fork — plain directory (not a submodule) + replace directive; adds the `SetPalette` API so tie-fm's embedded terminal uses the tie ANSI palette (see its `FORK.md`) |
 
 The tie module is a pinned dependency (`github.com/uidbz/tie`) fetched from the
