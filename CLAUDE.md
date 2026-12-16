@@ -14,6 +14,8 @@ Fyne fork — hence the monorepo.
 | `cmd/tie-fm/internal/` | tie-fm internals: `config`, `fs` (local/tie/mtp providers), `ui` (incl. `preview.go`: per-pane thumbnail grid embedding `gallery`), `widget/tablewidget` |
 | `cmd/tie-audio/` | Tag-driven audio player entry point (`internal/` has its own config/data/history/playback/ui; Home page + play history, see the sections at the end) |
 | `cmd/tie-browser/` | Point-and-click browser/designer for fynerisor scenes stored in tie (see "tie-browser" at the end) |
+| `tieapps/` | Built-in scene apps (scene.json + page.risor + optional trusted Go host) that tie-browser opens as `app:<name>`; `tieapps.Register` from each app's `init` (see "tie apps" at the end) |
+| `tieapps/admin/` | The admin app: status/stats of every tie server in the config (triplestore, filehost, runner, tie-smb), from their read-only admin endpoints |
 | `gallery/` | Shared library: layout engine, tile widget, image view, config |
 | `gallery/gallery.go` | Gallery controller (renamed from imageviewer.go in Phase 1) |
 | `gallery/imageview.go` | Single-image display widget |
@@ -2474,3 +2476,31 @@ Risor v3 scene kernel); there is no v2 sidecar path.
 - **tie store**: `scene/store/tie` only treats `client.ErrNotFound` as "no
   document" (a transport error used to look like a conflict or a missing page);
   `LoadScript`/`SaveScript` keep sidecars inside the scene directory.
+
+## tie apps (`tieapps/`, `app:<name>`)
+
+Built-in scene apps: a fynerisor scene3 page (`scene.json` + `page.risor`)
+embedded in the binary plus an optional Go host. tie-browser's `loadPage`
+serves `app:<name>` from `tieapps.Get` (read-only, `Version: "builtin"`), and
+`renderScene` asks `appHost` (`cmd/tie-browser/apps.go`) for the app's host:
+its `Decls()` join `hostkit.DocDecls()`, the page gets `appLimits()` (5M steps,
+2 s per event; stored scenes keep the 100k/250 ms default), and the `Attach`
+hook stores the page so `Env.Emit` can `page.Dispatch` host answers from any
+goroutine; Dispose cancels `Env.Ctx` and calls `Host.Close`. **Stored scenes
+never get a host** — they are collection data anyone with write access can
+change; apps are code we ship. Menu → Admin opens `app:admin`.
+
+**admin** (`tieapps/admin`): `Targets` merges the tie config (TripleStoreURL,
+per-collection TripleStoreURLs, FileHosts) with `~/.config/tie/admin.toml`
+(`[[TripleStores]]`, `[[FileHosts]]`, `[[Runners]]`, `[[SMB]]`; an entry with
+a matching URL replaces the tie-config one — that is how an admin account is
+given; `TIE_RUNNER` fills in a runner). `collect` polls everything
+concurrently (8 s timeout) — filehost/triplestore/tie-smb `GET /-/admin/stats`
+(admin role; falls back to `/-/version` with a note), runner `/api/fleet`,
+`/api/capabilities`, `/api/running`, `/api/queue`, `/api/stats` — and emits one
+`onSnapshot` record whose shape `wire.go` decouples from the tie module
+version. The host exposes only `refresh`, `every`, formatting helpers and the
+harmless HostBase `fmtTime`/`copyText`/`confirm`: no file, exec or fetch.
+`page.risor` is presentation only; its types must match `meta.state`.
+Tests: `cmd/tie-browser/apps_test.go` (end-to-end against fake servers;
+`TIE_ADMIN_SHOT=<dir>` renders every tab to PNG), `tieapps/admin/admin_test.go`.

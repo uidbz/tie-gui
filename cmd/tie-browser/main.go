@@ -29,6 +29,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	pwclient "github.com/uidbz/pwplay/client"
+	"github.com/uidbz/tie-gui/tieapps"
+	_ "github.com/uidbz/tie-gui/tieapps/admin"
 	"github.com/uidbz/tie-gui/tieconfig"
 	"github.com/uidbz/tie-gui/tiestyle"
 	"github.com/uidbz/tie/client"
@@ -87,6 +89,7 @@ func main() {
 // TieBrowser is the browser host for tie scene pages.
 type TieBrowser struct {
 	fyneApp fyne.App
+	fyneWin fyne.Window
 	window  browser.Window
 	browser *browser.Browser
 	tc      *client.TieClient
@@ -114,6 +117,7 @@ func newTieBrowser(a fyne.App, win fyne.Window, tc *client.TieClient, store *tie
 	store.Schema = reg.Registry
 	t := &TieBrowser{
 		fyneApp: a,
+		fyneWin: win,
 		tc:      tc,
 		store:   store,
 		assets:  tieassets.New(tc),
@@ -145,7 +149,7 @@ func (t *TieBrowser) setHome(home string) {
 // opaque to net/url and rejected by the store, so always keep the slash form.
 func wrapHome(home string) string {
 	home = strings.TrimSpace(home)
-	if strings.HasPrefix(home, "tie:") || strings.HasPrefix(home, "http") || strings.HasPrefix(home, "file:") {
+	if strings.HasPrefix(home, "tie:") || strings.HasPrefix(home, "http") || strings.HasPrefix(home, "file:") || tieapps.IsApp(home) {
 		return home
 	}
 	if strings.HasPrefix(home, "/") {
@@ -159,8 +163,11 @@ func (t *TieBrowser) GetCurrentSource() string { return t.source }
 
 func (t *TieBrowser) loadPage(ctx context.Context, rawURL, _, _ string) (*browser.Page, error) {
 	ref := wrapHome(rawURL)
+	if tieapps.IsApp(ref) {
+		return loadApp(ref)
+	}
 	if !strings.HasPrefix(ref, "tie:") {
-		return nil, fmt.Errorf("tie-browser can only load tie: pages, got %q", rawURL)
+		return nil, fmt.Errorf("tie-browser can only load tie: and app: pages, got %q", rawURL)
 	}
 	snap, err := t.store.Load(ctx, ref)
 	if errors.Is(err, scene.ErrNotFound) && ref == wrapHome(t.home) {
@@ -240,6 +247,14 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 		content.Refresh()
 	}
 
+	// A built-in app (app:<name>) is code shipped with the binary, so it may
+	// bring a host; a scene from the collection never gets one.
+	appHost, attach, closeApp := t.appHost(p.URL)
+	if appHost != nil {
+		cfg.Decls = append(cfg.Decls, appHost.Decls()...)
+		cfg.Limits = appLimits()
+	}
+
 	// Hostkit owns the standard lifecycle: metadata, data-only fallback,
 	// compile diagnostics and the init goroutine. tie-browser deliberately has
 	// no classic v2 fallback; a page asking for it renders data-only.
@@ -249,8 +264,10 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 		Script:    p.Script,
 		ScriptErr: p.ScriptErr,
 		Config:    cfg,
+		Attach:    attach,
 	}, mount)
 	if err != nil {
+		closeApp()
 		return err
 	}
 	if live.Diagnostic != nil {
@@ -259,6 +276,7 @@ func (t *TieBrowser) renderScene(br *browser.Browser, p *browser.Page) error {
 	var disposeOnce sync.Once
 	p.Dispose = func() {
 		disposeOnce.Do(func() {
+			closeApp()
 			live.Close()
 			t.sceneMu.Lock()
 			if t.scenePage == live.Page {
@@ -658,6 +676,7 @@ type tieMenu struct{ app *TieBrowser }
 func (m tieMenu) GetMenuItems() []browser.MenuItem {
 	return []browser.MenuItem{
 		{Label: "Home", Action: func() { m.app.browser.Navigate(wrapHome(m.app.home)) }},
+		{Label: "Admin", Action: func() { m.app.browser.Navigate(tieapps.Scheme + "admin") }},
 		{Label: "Edit Page (Ctrl+E)", Action: func() { m.app.browser.ToggleEdit() }},
 		{Label: "Edit Page Script…", Action: m.app.editScript},
 		{Label: "View Source", Action: func() { m.app.browser.ToggleSourceView() }},

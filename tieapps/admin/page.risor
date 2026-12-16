@@ -1,0 +1,248 @@
+// tie admin: status and statistics of the tie servers in your config.
+//
+// The host (tieapps/admin, Go) collects: it polls each server's read-only
+// admin endpoint and answers onSnapshot with flat records. This page only
+// presents them. v3 rules: no loops, no function keyword, match not switch,
+// consts are use-after-declare, record literals in final position need ().
+//
+// The types below must stay identical to meta.state in scene.json.
+
+type Svc = {name: string, kind: string, url: string, ok: bool, err: string, ms: int, version: string, uptime: int, heap: int, note: string};
+type Branch = {target: string, store: string, id: string, path: string, mode: string, online: bool, reason: string, total: int, free: int, frac: float, blobs: int, bytes: int, quar: int, scrubbed: int, corrupt: int, scrubLast: string};
+type Fh = {target: string, stores: int, branches: int, offline: int, total: int, free: int, blobs: int, bytes: int, quar: int, reaper: string, cacheBytes: int, cacheMax: int, hits: int, misses: int};
+type Coll = {target: string, ns: string, name: string, mode: string, ro: bool, entries: int, file: int, records: int, triples: int, free: int, queue: int, tcache: int, tcap: int, scache: int, err: string};
+type Ts = {target: string, colls: int, entries: int, file: int, inflight: int, maxc: int};
+type RunHost = {target: string, server: string, ok: bool, err: string, version: string, avail: bool, cpuFree: int, cpuTotal: int, ramFree: int, ramTotal: int, gpuFree: int, gpuTotal: int, queue: int, active: int, images: int, caps: string};
+type Job = {target: string, server: string, id: string, status: string, handler: string, jtype: string, user: string, pct: float, mem: int, since: int, pipeline: string};
+type RunStat = {target: string, total: int, running: int, queued: int, succeeded: int, failed: int, cancelled: int, oom: int, rate: float, avg: float, missing: int, months: string[][], images: string[][], statsErr: string};
+type Smb = {target: string, share: string, listen: string, ro: bool, users: string, ts: string, fh: string, cache: int, cacheMax: int, entries: int, pending: int, spooled: int, spoolDir: string};
+type Ov = {tsUp: int, tsTotal: int, fhUp: int, fhTotal: int, runUp: int, runTotal: int, smbUp: int, smbTotal: int, colls: int, entries: int, tsFile: int, diskTotal: int, diskFree: int, blobs: int, blobBytes: int, quar: int, offline: int, running: int, queued: int, hosts: int, hostsUp: int, cpuFree: int, cpuTotal: int, ramFree: int, ramTotal: int, done: int, pending: int, spooled: int, down: int, services: int, rate: float};
+type Snap = {kind: string, time: string, overview: {tsUp: int, tsTotal: int, fhUp: int, fhTotal: int, runUp: int, runTotal: int, smbUp: int, smbTotal: int, colls: int, entries: int, tsFile: int, diskTotal: int, diskFree: int, blobs: int, blobBytes: int, quar: int, offline: int, running: int, queued: int, hosts: int, hostsUp: int, cpuFree: int, cpuTotal: int, ramFree: int, ramTotal: int, done: int, pending: int, spooled: int, down: int, services: int, rate: float}, services: {name: string, kind: string, url: string, ok: bool, err: string, ms: int, version: string, uptime: int, heap: int, note: string}[], branches: {target: string, store: string, id: string, path: string, mode: string, online: bool, reason: string, total: int, free: int, frac: float, blobs: int, bytes: int, quar: int, scrubbed: int, corrupt: int, scrubLast: string}[], filehosts: {target: string, stores: int, branches: int, offline: int, total: int, free: int, blobs: int, bytes: int, quar: int, reaper: string, cacheBytes: int, cacheMax: int, hits: int, misses: int}[], colls: {target: string, ns: string, name: string, mode: string, ro: bool, entries: int, file: int, records: int, triples: int, free: int, queue: int, tcache: int, tcap: int, scache: int, err: string}[], tss: {target: string, colls: int, entries: int, file: int, inflight: int, maxc: int}[], runhosts: {target: string, server: string, ok: bool, err: string, version: string, avail: bool, cpuFree: int, cpuTotal: int, ramFree: int, ramTotal: int, gpuFree: int, gpuTotal: int, queue: int, active: int, images: int, caps: string}[], jobs: {target: string, server: string, id: string, status: string, handler: string, jtype: string, user: string, pct: float, mem: int, since: int, pipeline: string}[], runstats: {target: string, total: int, running: int, queued: int, succeeded: int, failed: int, cancelled: int, oom: int, rate: float, avg: float, missing: int, months: string[][], images: string[][], statsErr: string}[], smb: {target: string, share: string, listen: string, ro: bool, users: string, ts: string, fh: string, cache: int, cacheMax: int, entries: int, pending: int, spooled: int, spoolDir: string}[]};
+
+// ---------- look ----------
+
+const GREEN = "#22c55e";
+const AMBER = "#f59e0b";
+const RED = "#ef4444";
+const IDLE = "#64748b";
+const BLUE = "#3b82f6";
+
+// up of total: all up green, some down amber, all down red, none grey.
+const upColor = (up, total) => total == 0 ? IDLE : (up == total ? GREEN : (up == 0 ? RED : AMBER));
+// a fill level: under 75% blue, under 90% amber, above red.
+const levelColor = (f) => f < 0.75 ? BLUE : (f < 0.9 ? AMBER : RED);
+const dash = (s) => s == "" ? "-" : s;
+const plural = (n, one, many) => string(n) + " " + (n == 1 ? one : many);
+
+// ---------- actions ----------
+
+const setp = (id: string, prop: string, v: any): Action => ({do: "set", node: id, prop: prop, value: v});
+const text = (id: string, t: string): Action => setp(id, "text", t);
+const rows = (id: string, r: string[][]): Action => ({do: "rows", node: id, rows: r});
+const status = (t: string): Action => ({do: "status", text: t});
+
+// a stat card: coloured strip and headline, two lines of detail.
+const card = (p: string, color: string, main: string, sub: string, sub2: string): Action[] => [setp(p + "-bar", "fill", color),
+  setp(p + "-main", "color", color), text(p + "-main", main), text(p + "-sub", sub), text(p + "-sub2", sub2)];
+const prog = (p: string, f: float): Action => setp(p + "-prog", "value", f);
+
+// ---------- formatting ----------
+
+const by = (n) => n > 0 ? host().bytes(n) : "-";
+const num = (n) => host().num(n);
+const pctOf = (a, b) => b > 0 ? host().pct(host().frac(a, b)) : "-";
+const state = (ok, okText, badText) => ok ? "● " + okText : "○ " + badText;
+
+const periodSecs = (p) => match p {
+  "off" => 0,
+  "5s" => 5,
+  "60s" => 60,
+  _ => 15
+};
+const periodName = (s) => s <= 0 ? "off" : (s <= 5 ? "5s" : (s >= 60 ? "60s" : "15s"));
+
+const footer = () => host().configError() != "" ? "admin.toml could not be read: " + host().configError()
+  : (host().targetCount() == 0 ? "No servers configured. Add a triplestore and filehosts to your tie config, or runners and tie-smb shares to " + host().configPath() + "."
+  : "Servers: your tie config and " + host().configPath() + ". Admin statistics need an account with the admin role on each server.");
+
+// ---------- overview ----------
+
+const svcRow = (v: Svc) => [v.ok ? (v.note != "" && hasPrefix(v.note, "no admin") ? "● limited" : "● up") : "○ down",
+  v.name, v.kind, v.url, dash(v.version), v.ok ? host().dur(v.uptime) : "-", by(v.heap),
+  string(v.ms) + " ms", v.ok ? v.note : v.err];
+
+const overview = (s: Snap): Action[] => {
+  const o = s.overview;
+  const used = o.diskTotal - o.diskFree;
+  const cpuUsed = o.cpuTotal - o.cpuFree;
+  [...card("ov-ts", upColor(o.tsUp, o.tsTotal), string(o.tsUp) + " / " + string(o.tsTotal) + " up",
+      plural(o.colls, "collection", "collections") + " loaded", num(o.entries) + " entries · " + by(o.tsFile) + " on disk"),
+   ...card("ov-fh", o.offline > 0 || o.quar > 0 ? AMBER : upColor(o.fhUp, o.fhTotal),
+      string(o.fhUp) + " / " + string(o.fhTotal) + " up",
+      by(used) + " of " + by(o.diskTotal) + " used (" + pctOf(used, o.diskTotal) + ")",
+      num(o.blobs) + " blobs" + (o.offline > 0 ? " · " + plural(o.offline, "disk", "disks") + " offline" : "")
+        + (o.quar > 0 ? " · " + string(o.quar) + " corrupt" : "")),
+   prog("ov-fh", host().frac(used, o.diskTotal)),
+   ...card("ov-run", upColor(o.runUp, o.runTotal),
+      string(o.running) + " running · " + string(o.queued) + " queued",
+      string(o.hostsUp) + " / " + string(o.hosts) + " runners up · CPU " + pctOf(cpuUsed, o.cpuTotal) + " in use",
+      o.done > 0 ? host().pct(o.rate) + " of " + num(o.done) + " finished jobs succeeded" : ""),
+   prog("ov-run", host().frac(cpuUsed, o.cpuTotal)),
+   ...card("ov-smb", o.spooled > 0 ? AMBER : upColor(o.smbUp, o.smbTotal),
+      string(o.smbUp) + " / " + string(o.smbTotal) + " up",
+      plural(o.pending, "write", "writes") + " pending",
+      o.spooled > 0 ? plural(o.spooled, "failed commit", "failed commits") + " to recover" : "no failed commits"),
+   rows("svc-table", s.services.map(svcRow))]
+};
+
+// ---------- filehosts ----------
+
+const NOFH: Fh = {target: "", stores: 0, branches: 0, offline: 0, total: 0, free: 0, blobs: 0, bytes: 0,
+  quar: 0, reaper: "", cacheBytes: 0, cacheMax: 0, hits: 0, misses: 0};
+
+const brRow = (b: Branch) => [b.target, b.store, b.path, b.mode,
+  b.online ? (b.quar > 0 ? "● corrupt" : "● online") : "○ offline",
+  b.total > 0 ? host().pct(1.0 - b.frac) : "-", by(b.total), by(b.free), num(b.blobs), by(b.bytes),
+  string(b.corrupt), num(b.scrubbed), dash(b.scrubLast),
+  b.online ? (b.quar > 0 ? string(b.quar) + " in quarantine: heal with tie sync-blobs" : (b.mode == "nc" ? "no new blobs (being retired?)" : "")) : b.reason];
+
+const fhPick = (s: Snap, name) => {
+  const hit = s.filehosts.filter((f) => f.target == name);
+  len(hit) > 0 ? hit[0] : (len(s.filehosts) > 0 ? s.filehosts[0] : NOFH)
+};
+
+const filehosts = (st: State): Action[] => {
+  const s = st.snap;
+  const f = fhPick(s, st.fh);
+  const used = f.total - f.free;
+  const lookups = f.hits + f.misses;
+  const shown = s.branches.filter((b) => f.target == "all" || b.target == f.target);
+  [setp("fh-select", "options", s.filehosts.map((x) => x.target)), setp("fh-select", "selected", f.target),
+   text("fh-info", plural(f.stores, "store", "stores") + " · " + plural(f.branches, "disk", "disks")),
+   ...card("fh-disk", levelColor(host().frac(used, f.total)), pctOf(used, f.total) + " used",
+      by(used) + " of " + by(f.total), by(f.free) + " free"),
+   prog("fh-disk", host().frac(used, f.total)),
+   ...card("fh-blobs", f.quar > 0 ? AMBER : GREEN, num(f.blobs), by(f.bytes) + " of content",
+      f.quar > 0 ? string(f.quar) + " corrupt in quarantine: heal with tie sync-blobs" : "nothing in quarantine"),
+   ...card("fh-cache", f.cacheMax > 0 ? BLUE : IDLE, f.cacheMax > 0 ? pctOf(f.hits, lookups) + " hits" : "off",
+      f.cacheMax > 0 ? by(f.cacheBytes) + " of " + by(f.cacheMax) : "no CachePath configured",
+      lookups > 0 ? num(lookups) + " reads since start" : ""),
+   prog("fh-cache", host().frac(f.cacheBytes, f.cacheMax)),
+   ...card("fh-reap", f.offline > 0 ? RED : (hasPrefix(f.reaper, "held") || hasPrefix(f.reaper, "paused") ? AMBER : GREEN),
+      f.target == "all" ? plural(f.offline, "disk", "disks") + " offline" : dash(f.reaper),
+      f.offline > 0 ? "the reaper pauses while a disk is offline" : "every disk online",
+      "scrub progress per disk below"),
+   rows("br-table", shown.map(brRow))]
+};
+
+// ---------- triplestores ----------
+
+const collRow = (c: Coll) => [c.target, c.ns, c.name, c.mode + (c.ro ? " (ro)" : ""), num(c.entries),
+  c.mode == "memory" ? num(c.triples) + " triples" : num(c.records), by(c.file), num(c.free), string(c.queue),
+  c.tcap > 0 ? num(c.tcache) + " / " + num(c.tcap) : "-", by(c.scache), c.err != "" ? "○ " + c.err : "● ok"];
+
+const tsMem = (s: Snap) => s.services.filter((v) => v.kind == "triplestore" && v.ok);
+
+const triplestores = (s: Snap): Action[] => {
+  const o = s.overview;
+  const mem = tsMem(s);
+  const errs = s.colls.filter((c) => c.err != "");
+  const queued = s.colls.filter((c) => c.queue > 0);
+  [...card("ts-colls", len(errs) > 0 ? RED : upColor(o.tsUp, o.tsTotal), string(o.colls),
+      "loaded on " + plural(o.tsUp, "server", "servers"), len(errs) > 0 ? plural(len(errs), "collection", "collections") + " with I/O errors" : "no I/O errors"),
+   ...card("ts-entries", BLUE, num(o.entries), "interned values", "across every loaded collection"),
+   ...card("ts-file", BLUE, by(o.tsFile), "record files on disk",
+      len(queued) > 0 ? plural(len(queued), "collection", "collections") + " with queued writes" : "write queues empty"),
+   ...card("ts-mem", len(mem) > 0 ? GREEN : IDLE, len(mem) > 0 ? by(mem[0].heap) : "-",
+      len(mem) > 0 ? "live heap on " + mem[0].name : "no triplestore reporting",
+      len(mem) > 0 ? "up " + host().dur(mem[0].uptime) : ""),
+   rows("coll-table", s.colls.map(collRow))]
+};
+
+// ---------- runners ----------
+
+const hostRow = (r: RunHost) => [r.target, r.server, r.ok ? (r.avail ? "● ready" : "● busy") : "○ down",
+  dash(r.version), string(r.cpuFree) + " / " + string(r.cpuTotal),
+  host().bytes(r.ramFree * 1048576) + " / " + host().bytes(r.ramTotal * 1048576),
+  r.gpuTotal > 0 ? string(r.gpuFree) + " / " + string(r.gpuTotal) : "-",
+  string(r.active), string(r.queue), string(r.images), r.ok ? r.caps : r.err];
+
+const jobRow = (j: Job) => [j.server, j.status, j.handler, j.jtype, j.user, host().pct(j.pct / 100.0),
+  j.mem > 0 ? host().bytes(j.mem * 1048576) : "-", host().ago(j.since), dash(j.pipeline)];
+
+const runners = (s: Snap): Action[] => {
+  const o = s.overview;
+  const cpuUsed = o.cpuTotal - o.cpuFree;
+  const ramUsed = o.ramTotal - o.ramFree;
+  const months = len(s.runstats) > 0 ? s.runstats[0].months : [];
+  [...card("run-jobs-c", o.running > 0 ? GREEN : IDLE, string(o.running) + " running", string(o.queued) + " queued",
+      plural(o.hostsUp, "runner", "runners") + " up of " + string(o.hosts)),
+   ...card("run-rate", o.done == 0 ? IDLE : (o.rate >= 0.9 ? GREEN : (o.rate >= 0.7 ? AMBER : RED)),
+      o.done > 0 ? host().pct(o.rate) : "-", num(o.done) + " finished jobs", "succeeded / finished"),
+   prog("run-rate", o.rate),
+   ...card("run-cpu", levelColor(host().frac(cpuUsed, o.cpuTotal)), pctOf(cpuUsed, o.cpuTotal),
+      string(cpuUsed) + " of " + string(o.cpuTotal) + " cores", "across the fleet"),
+   prog("run-cpu", host().frac(cpuUsed, o.cpuTotal)),
+   ...card("run-ram", levelColor(host().frac(ramUsed, o.ramTotal)), pctOf(ramUsed, o.ramTotal),
+      host().bytes(ramUsed * 1048576) + " of " + host().bytes(o.ramTotal * 1048576), "across the fleet"),
+   prog("run-ram", host().frac(ramUsed, o.ramTotal)),
+   rows("host-table", s.runhosts.map(hostRow)),
+   rows("job-table", s.jobs.map(jobRow)),
+   rows("month-table", months)]
+};
+
+// ---------- smb ----------
+
+const smbRow = (m: Smb) => [m.target, m.share, m.listen, m.ro ? "read-only" : "read-write", m.users, m.ts, m.fh,
+  by(m.cache) + " / " + by(m.cacheMax), string(m.pending), m.spooled > 0 ? "○ " + string(m.spooled) : "0"];
+
+const smbs = (s: Snap): Action[] => {
+  const o = s.overview;
+  [...card("smb-up", upColor(o.smbUp, o.smbTotal), string(o.smbUp) + " / " + string(o.smbTotal) + " up",
+      o.smbTotal == 0 ? "set StatusListen on tie-smb and list it in admin.toml" : "status endpoints answering", ""),
+   ...card("smb-pend", o.pending > 0 ? BLUE : IDLE, string(o.pending), "files staged, not yet committed", ""),
+   ...card("smb-spool", o.spooled > 0 ? AMBER : GREEN, string(o.spooled),
+      o.spooled > 0 ? "failed commits kept in the spool dir: recover them" : "nothing to recover", ""),
+   rows("smb-table", s.smb.map(smbRow))]
+};
+
+// ---------- the whole page ----------
+
+const summary = (s: Snap) => s.overview.services == 0 ? "no servers configured"
+  : ("updated " + s.time + " · " + plural(s.overview.services, "server", "servers") + " · "
+     + (s.overview.down == 0 ? "all reachable" : plural(s.overview.down, "unreachable", "unreachable")));
+
+const render = (st: State): Action[] => [...overview(st.snap), ...filehosts(st), ...triplestores(st.snap),
+  ...runners(st.snap), ...smbs(st.snap), text("bar-status", summary(st.snap))];
+
+// ---------- entry points ----------
+
+export const init = (doc: Doc, state: State): Outcome => {
+  const p = periodName(host().period());
+  const _r = host().refresh();
+  const _e = host().every(periodSecs(p));
+  ({state: {...state, period: p},
+    actions: [setp("period", "selected", p), text("foot", footer()), text("bar-status", "collecting…"),
+              status("tie admin: collecting from " + plural(host().targetCount(), "server", "servers"))]})
+};
+
+export const onSnapshot = (doc: Doc, state: State, ev: Snap): Outcome => {
+  const st = {...state, snap: ev, loaded: true};
+  ({state: st, actions: render(st)})
+};
+
+export const onRefresh = (doc: Doc, state: State, ev: Event): Outcome => {
+  const _r = host().refresh();
+  ({state: state, actions: [text("bar-status", "refreshing…")]})
+};
+
+export const onPeriod = (doc: Doc, state: State, ev: Event): Outcome => {
+  const p = string(ev?.value ?? "");
+  const _e = host().every(periodSecs(p));
+  ({state: {...state, period: p}, actions: [status(p == "off" ? "auto refresh off" : "auto refresh every " + p)]})
+};
+
+export const onFh = (doc: Doc, state: State, ev: Event): Outcome => {
+  const st = {...state, fh: string(ev?.value ?? "")};
+  ({state: st, actions: st.loaded ? filehosts(st) : []})
+};

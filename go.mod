@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	fyne.io/fyne/v2 v2.8.3
+	github.com/deepnoodle-ai/risor/go/v3 v3.0.0-rc.3
 	github.com/disintegration/imaging v1.6.2
 	github.com/dsoprea/go-exif/v3 v3.0.1
 	github.com/fyne-io/terminal v0.0.0-20261023210238-45431670057e
@@ -35,7 +36,6 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
-	github.com/deepnoodle-ai/risor/go/v3 v3.0.0-rc.3 // indirect
 	github.com/deepnoodle-ai/risor/v2 v2.2.0 // indirect
 	github.com/deepnoodle-ai/wonton v0.0.37 // indirect
 	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8 // indirect

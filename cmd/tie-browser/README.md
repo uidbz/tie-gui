@@ -100,6 +100,13 @@ the async queue mutation to settle, so the tapped track actually starts.
 Images/documents and the `tie.video` card use the system handler; downloads
 run off the UI thread.
 
+## Built-in apps
+
+`app:<name>` opens a scene app compiled into the binary (`tieapps/`), e.g.
+`tie-browser -home app:admin` or Menu → **Admin**: the status of every tie
+server in your config — see [`tieapps/admin/README.md`](../../tieapps/admin/README.md).
+Apps are read-only and, unlike stored scenes, may have a trusted Go host.
+
 ## Components
 
 The `tie.*` family is registered by `scene/render/tie`:

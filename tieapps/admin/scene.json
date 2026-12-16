@@ -1,0 +1,1724 @@
+{
+ "format": "fynerisor.scene/1",
+ "meta": {
+  "initial": "{\"period\": \"15s\", \"fh\": \"all\", \"loaded\": false, \"snap\": {\"kind\": \"snapshot\", \"time\": \"\", \"overview\": {\"tsUp\": 0, \"tsTotal\": 0, \"fhUp\": 0, \"fhTotal\": 0, \"runUp\": 0, \"runTotal\": 0, \"smbUp\": 0, \"smbTotal\": 0, \"colls\": 0, \"entries\": 0, \"tsFile\": 0, \"diskTotal\": 0, \"diskFree\": 0, \"blobs\": 0, \"blobBytes\": 0, \"quar\": 0, \"offline\": 0, \"running\": 0, \"queued\": 0, \"hosts\": 0, \"hostsUp\": 0, \"cpuFree\": 0, \"cpuTotal\": 0, \"ramFree\": 0, \"ramTotal\": 0, \"done\": 0, \"pending\": 0, \"spooled\": 0, \"down\": 0, \"services\": 0, \"rate\": 0.0}, \"services\": [], \"branches\": [], \"filehosts\": [], \"colls\": [], \"tss\": [], \"runhosts\": [], \"jobs\": [], \"runstats\": [], \"smb\": []}}",
+  "kernel": "v3",
+  "kernelVersion": "3.0",
+  "state": "{period: string, fh: string, loaded: bool, snap: {kind: string, time: string, overview: {tsUp: int, tsTotal: int, fhUp: int, fhTotal: int, runUp: int, runTotal: int, smbUp: int, smbTotal: int, colls: int, entries: int, tsFile: int, diskTotal: int, diskFree: int, blobs: int, blobBytes: int, quar: int, offline: int, running: int, queued: int, hosts: int, hostsUp: int, cpuFree: int, cpuTotal: int, ramFree: int, ramTotal: int, done: int, pending: int, spooled: int, down: int, services: int, rate: float}, services: {name: string, kind: string, url: string, ok: bool, err: string, ms: int, version: string, uptime: int, heap: int, note: string}[], branches: {target: string, store: string, id: string, path: string, mode: string, online: bool, reason: string, total: int, free: int, frac: float, blobs: int, bytes: int, quar: int, scrubbed: int, corrupt: int, scrubLast: string}[], filehosts: {target: string, stores: int, branches: int, offline: int, total: int, free: int, blobs: int, bytes: int, quar: int, reaper: string, cacheBytes: int, cacheMax: int, hits: int, misses: int}[], colls: {target: string, ns: string, name: string, mode: string, ro: bool, entries: int, file: int, records: int, triples: int, free: int, queue: int, tcache: int, tcap: int, scache: int, err: string}[], tss: {target: string, colls: int, entries: int, file: int, inflight: int, maxc: int}[], runhosts: {target: string, server: string, ok: bool, err: string, version: string, avail: bool, cpuFree: int, cpuTotal: int, ramFree: int, ramTotal: int, gpuFree: int, gpuTotal: int, queue: int, active: int, images: int, caps: string}[], jobs: {target: string, server: string, id: string, status: string, handler: string, jtype: string, user: string, pct: float, mem: int, since: int, pipeline: string}[], runstats: {target: string, total: int, running: int, queued: int, succeeded: int, failed: int, cancelled: int, oom: int, rate: float, avg: float, missing: int, months: string[][], images: string[][], statsErr: string}[], smb: {target: string, share: string, listen: string, ro: bool, users: string, ts: string, fh: string, cache: int, cacheMax: int, entries: int, pending: int, spooled: int, spoolDir: string}[]}}",
+  "windowSize": "1400x860"
+ },
+ "root": {
+  "children": [
+   {
+    "children": [
+     {
+      "children": [
+       {
+        "id": "bar-icon",
+        "place": {
+         "minH": 28,
+         "minW": 28
+        },
+        "props": {
+         "name": "settings"
+        },
+        "type": "icon"
+       },
+       {
+        "id": "bar-title",
+        "props": {
+         "bold": true,
+         "color": "#e2e8f0",
+         "size": 20,
+         "text": "tie admin"
+        },
+        "type": "text"
+       }
+      ],
+      "id": "bar-left",
+      "place": {
+       "slot": "left"
+      },
+      "type": "hbox"
+     },
+     {
+      "id": "bar-status",
+      "place": {
+       "slot": "center"
+      },
+      "props": {
+       "align": "center",
+       "text": "collecting\u2026"
+      },
+      "type": "label"
+     },
+     {
+      "children": [
+       {
+        "id": "bar-auto",
+        "props": {
+         "text": "Auto refresh"
+        },
+        "type": "label"
+       },
+       {
+        "id": "period",
+        "on": {
+         "changed": [
+          {
+           "do": "call",
+           "handler": "onPeriod"
+          }
+         ]
+        },
+        "props": {
+         "options": [
+          "off",
+          "5s",
+          "15s",
+          "60s"
+         ],
+         "selected": "15s"
+        },
+        "type": "select"
+       },
+       {
+        "id": "refresh",
+        "on": {
+         "tapped": [
+          {
+           "do": "call",
+           "handler": "onRefresh"
+          }
+         ]
+        },
+        "props": {
+         "importance": "high",
+         "text": "Refresh"
+        },
+        "type": "button"
+       }
+      ],
+      "id": "bar-right",
+      "place": {
+       "slot": "right"
+      },
+      "type": "hbox"
+     }
+    ],
+    "id": "bar",
+    "place": {
+     "slot": "top"
+    },
+    "type": "border"
+   },
+   {
+    "children": [
+     {
+      "children": [
+       {
+        "children": [
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ov-ts-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ov-ts-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ov-ts-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ov-ts-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ov-ts-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ov-ts-card",
+          "props": {
+           "title": "Triplestores"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ov-fh-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ov-fh-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ov-fh-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ov-fh-prog",
+              "props": {
+               "value": 0
+              },
+              "type": "progress"
+             },
+             {
+              "id": "ov-fh-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ov-fh-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ov-fh-card",
+          "props": {
+           "title": "Filehosts"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ov-run-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ov-run-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ov-run-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ov-run-prog",
+              "props": {
+               "value": 0
+              },
+              "type": "progress"
+             },
+             {
+              "id": "ov-run-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ov-run-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ov-run-card",
+          "props": {
+           "title": "Runners"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ov-smb-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ov-smb-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ov-smb-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ov-smb-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ov-smb-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ov-smb-card",
+          "props": {
+           "title": "SMB shares"
+          },
+          "type": "card"
+         }
+        ],
+        "id": "ov-grid",
+        "place": {
+         "slot": "top"
+        },
+        "props": {
+         "cols": 4
+        },
+        "type": "grid"
+       },
+       {
+        "children": [
+         {
+          "id": "svc-table",
+          "place": {
+           "slot": "content"
+          },
+          "props": {
+           "columnWidths": [
+            "90",
+            "130",
+            "95",
+            "230",
+            "110",
+            "80",
+            "85",
+            "70",
+            "320"
+           ],
+           "columns": [
+            "State",
+            "Name",
+            "Kind",
+            "URL",
+            "Version",
+            "Uptime",
+            "Memory",
+            "Latency",
+            "Notes"
+           ],
+           "pageSize": 50
+          },
+          "type": "table"
+         }
+        ],
+        "id": "ov-svc",
+        "place": {
+         "slot": "center"
+        },
+        "props": {
+         "title": "Services"
+        },
+        "type": "card"
+       }
+      ],
+      "id": "tab-ov",
+      "place": {
+       "title": "Overview"
+      },
+      "type": "border"
+     },
+     {
+      "children": [
+       {
+        "children": [
+         {
+          "children": [
+           {
+            "id": "fh-lbl",
+            "props": {
+             "text": "Filehost:"
+            },
+            "type": "label"
+           },
+           {
+            "id": "fh-select",
+            "on": {
+             "changed": [
+              {
+               "do": "call",
+               "handler": "onFh"
+              }
+             ]
+            },
+            "props": {
+             "options": [
+              "all"
+             ],
+             "selected": "all"
+            },
+            "type": "select"
+           },
+           {
+            "id": "fh-info",
+            "props": {
+             "text": ""
+            },
+            "type": "label"
+           }
+          ],
+          "id": "fh-bar",
+          "type": "hbox"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "children": [
+               {
+                "id": "fh-disk-bar",
+                "place": {
+                 "minH": 4
+                },
+                "props": {
+                 "cornerRadius": 2,
+                 "fill": "#64748b"
+                },
+                "type": "rect"
+               },
+               {
+                "id": "fh-disk-main",
+                "props": {
+                 "bold": true,
+                 "color": "#64748b",
+                 "size": 24,
+                 "text": "\u2013"
+                },
+                "type": "text"
+               },
+               {
+                "id": "fh-disk-sub",
+                "props": {
+                 "text": "waiting for the first refresh",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               },
+               {
+                "id": "fh-disk-prog",
+                "props": {
+                 "value": 0
+                },
+                "type": "progress"
+               },
+               {
+                "id": "fh-disk-sub2",
+                "props": {
+                 "text": "",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               }
+              ],
+              "id": "fh-disk-box",
+              "place": {
+               "slot": "content"
+              },
+              "type": "vbox"
+             }
+            ],
+            "id": "fh-disk-card",
+            "props": {
+             "title": "Disk space"
+            },
+            "type": "card"
+           },
+           {
+            "children": [
+             {
+              "children": [
+               {
+                "id": "fh-blobs-bar",
+                "place": {
+                 "minH": 4
+                },
+                "props": {
+                 "cornerRadius": 2,
+                 "fill": "#64748b"
+                },
+                "type": "rect"
+               },
+               {
+                "id": "fh-blobs-main",
+                "props": {
+                 "bold": true,
+                 "color": "#64748b",
+                 "size": 24,
+                 "text": "\u2013"
+                },
+                "type": "text"
+               },
+               {
+                "id": "fh-blobs-sub",
+                "props": {
+                 "text": "waiting for the first refresh",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               },
+               {
+                "id": "fh-blobs-sub2",
+                "props": {
+                 "text": "",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               }
+              ],
+              "id": "fh-blobs-box",
+              "place": {
+               "slot": "content"
+              },
+              "type": "vbox"
+             }
+            ],
+            "id": "fh-blobs-card",
+            "props": {
+             "title": "Blobs"
+            },
+            "type": "card"
+           },
+           {
+            "children": [
+             {
+              "children": [
+               {
+                "id": "fh-cache-bar",
+                "place": {
+                 "minH": 4
+                },
+                "props": {
+                 "cornerRadius": 2,
+                 "fill": "#64748b"
+                },
+                "type": "rect"
+               },
+               {
+                "id": "fh-cache-main",
+                "props": {
+                 "bold": true,
+                 "color": "#64748b",
+                 "size": 24,
+                 "text": "\u2013"
+                },
+                "type": "text"
+               },
+               {
+                "id": "fh-cache-sub",
+                "props": {
+                 "text": "waiting for the first refresh",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               },
+               {
+                "id": "fh-cache-prog",
+                "props": {
+                 "value": 0
+                },
+                "type": "progress"
+               },
+               {
+                "id": "fh-cache-sub2",
+                "props": {
+                 "text": "",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               }
+              ],
+              "id": "fh-cache-box",
+              "place": {
+               "slot": "content"
+              },
+              "type": "vbox"
+             }
+            ],
+            "id": "fh-cache-card",
+            "props": {
+             "title": "Read cache"
+            },
+            "type": "card"
+           },
+           {
+            "children": [
+             {
+              "children": [
+               {
+                "id": "fh-reap-bar",
+                "place": {
+                 "minH": 4
+                },
+                "props": {
+                 "cornerRadius": 2,
+                 "fill": "#64748b"
+                },
+                "type": "rect"
+               },
+               {
+                "id": "fh-reap-main",
+                "props": {
+                 "bold": true,
+                 "color": "#64748b",
+                 "size": 24,
+                 "text": "\u2013"
+                },
+                "type": "text"
+               },
+               {
+                "id": "fh-reap-sub",
+                "props": {
+                 "text": "waiting for the first refresh",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               },
+               {
+                "id": "fh-reap-sub2",
+                "props": {
+                 "text": "",
+                 "truncation": "ellipsis"
+                },
+                "type": "label"
+               }
+              ],
+              "id": "fh-reap-box",
+              "place": {
+               "slot": "content"
+              },
+              "type": "vbox"
+             }
+            ],
+            "id": "fh-reap-card",
+            "props": {
+             "title": "Reaper & scrub"
+            },
+            "type": "card"
+           }
+          ],
+          "id": "fh-grid",
+          "props": {
+           "cols": 4
+          },
+          "type": "grid"
+         }
+        ],
+        "id": "fh-top",
+        "place": {
+         "slot": "top"
+        },
+        "type": "vbox"
+       },
+       {
+        "children": [
+         {
+          "id": "br-table",
+          "place": {
+           "slot": "content"
+          },
+          "props": {
+           "columnWidths": [
+            "90",
+            "80",
+            "200",
+            "50",
+            "85",
+            "60",
+            "80",
+            "80",
+            "75",
+            "80",
+            "65",
+            "80",
+            "130",
+            "300"
+           ],
+           "columns": [
+            "Host",
+            "Store",
+            "Disk",
+            "Mode",
+            "State",
+            "Used",
+            "Size",
+            "Free",
+            "Blobs",
+            "Data",
+            "Corrupt",
+            "Scrubbed",
+            "Last scrub",
+            "Note"
+           ],
+           "pageSize": 50
+          },
+          "type": "table"
+         }
+        ],
+        "id": "fh-disks",
+        "place": {
+         "slot": "center"
+        },
+        "props": {
+         "title": "Disks"
+        },
+        "type": "card"
+       }
+      ],
+      "id": "tab-fh",
+      "place": {
+       "title": "Filehosts"
+      },
+      "type": "border"
+     },
+     {
+      "children": [
+       {
+        "children": [
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ts-colls-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ts-colls-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ts-colls-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ts-colls-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ts-colls-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ts-colls-card",
+          "props": {
+           "title": "Collections"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ts-entries-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ts-entries-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ts-entries-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ts-entries-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ts-entries-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ts-entries-card",
+          "props": {
+           "title": "Entries"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ts-file-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ts-file-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ts-file-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ts-file-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ts-file-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ts-file-card",
+          "props": {
+           "title": "Record files"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "ts-mem-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "ts-mem-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "ts-mem-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "ts-mem-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "ts-mem-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "ts-mem-card",
+          "props": {
+           "title": "Server memory"
+          },
+          "type": "card"
+         }
+        ],
+        "id": "ts-grid",
+        "place": {
+         "slot": "top"
+        },
+        "props": {
+         "cols": 4
+        },
+        "type": "grid"
+       },
+       {
+        "children": [
+         {
+          "id": "coll-table",
+          "place": {
+           "slot": "content"
+          },
+          "props": {
+           "columnWidths": [
+            "100",
+            "130",
+            "130",
+            "75",
+            "90",
+            "90",
+            "80",
+            "85",
+            "100",
+            "110",
+            "110",
+            "200"
+           ],
+           "columns": [
+            "Server",
+            "Namespace",
+            "Collection",
+            "Mode",
+            "Entries",
+            "Records",
+            "File",
+            "Free slots",
+            "Write queue",
+            "Triple cache",
+            "Search cache",
+            "Status"
+           ],
+           "pageSize": 50
+          },
+          "type": "table"
+         }
+        ],
+        "id": "ts-list",
+        "place": {
+         "slot": "center"
+        },
+        "props": {
+         "title": "Loaded collections"
+        },
+        "type": "card"
+       }
+      ],
+      "id": "tab-ts",
+      "place": {
+       "title": "Triplestores"
+      },
+      "type": "border"
+     },
+     {
+      "children": [
+       {
+        "children": [
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "run-jobs-c-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "run-jobs-c-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "run-jobs-c-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "run-jobs-c-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "run-jobs-c-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "run-jobs-c-card",
+          "props": {
+           "title": "Jobs now"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "run-rate-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "run-rate-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "run-rate-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "run-rate-prog",
+              "props": {
+               "value": 0
+              },
+              "type": "progress"
+             },
+             {
+              "id": "run-rate-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "run-rate-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "run-rate-card",
+          "props": {
+           "title": "Success rate"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "run-cpu-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "run-cpu-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "run-cpu-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "run-cpu-prog",
+              "props": {
+               "value": 0
+              },
+              "type": "progress"
+             },
+             {
+              "id": "run-cpu-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "run-cpu-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "run-cpu-card",
+          "props": {
+           "title": "CPU in use"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "run-ram-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "run-ram-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "run-ram-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "run-ram-prog",
+              "props": {
+               "value": 0
+              },
+              "type": "progress"
+             },
+             {
+              "id": "run-ram-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "run-ram-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "run-ram-card",
+          "props": {
+           "title": "Memory in use"
+          },
+          "type": "card"
+         }
+        ],
+        "id": "run-grid",
+        "place": {
+         "slot": "top"
+        },
+        "props": {
+         "cols": 4
+        },
+        "type": "grid"
+       },
+       {
+        "children": [
+         {
+          "children": [
+           {
+            "id": "host-table",
+            "place": {
+             "slot": "content"
+            },
+            "props": {
+             "columnWidths": [
+              "90",
+              "200",
+              "80",
+              "90",
+              "80",
+              "150",
+              "75",
+              "60",
+              "60",
+              "65",
+              "260"
+             ],
+             "columns": [
+              "Fleet",
+              "Runner",
+              "State",
+              "Version",
+              "CPU free",
+              "RAM free",
+              "GPU free",
+              "Active",
+              "Queue",
+              "Images",
+              "Capabilities"
+             ],
+             "pageSize": 25
+            },
+            "type": "table"
+           }
+          ],
+          "id": "run-fleet",
+          "place": {
+           "slot": "leading"
+          },
+          "props": {
+           "title": "Fleet"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "job-table",
+              "place": {
+               "slot": "content"
+              },
+              "props": {
+               "columnWidths": [
+                "170",
+                "75",
+                "150",
+                "70",
+                "90",
+                "70",
+                "75",
+                "85",
+                "120"
+               ],
+               "columns": [
+                "Runner",
+                "Status",
+                "Handler",
+                "Type",
+                "User",
+                "Progress",
+                "Memory",
+                "Since",
+                "Pipeline"
+               ],
+               "pageSize": 50
+              },
+              "type": "table"
+             }
+            ],
+            "id": "run-jobs",
+            "place": {
+             "slot": "leading"
+            },
+            "props": {
+             "title": "Running & queued"
+            },
+            "type": "card"
+           },
+           {
+            "children": [
+             {
+              "id": "month-table",
+              "place": {
+               "slot": "content"
+              },
+              "props": {
+               "columnWidths": [
+                "90",
+                "70"
+               ],
+               "columns": [
+                "Month",
+                "Jobs"
+               ],
+               "pageSize": 24
+              },
+              "type": "table"
+             }
+            ],
+            "id": "run-months",
+            "place": {
+             "slot": "trailing"
+            },
+            "props": {
+             "title": "Jobs per month"
+            },
+            "type": "card"
+           }
+          ],
+          "id": "run-lower",
+          "place": {
+           "slot": "trailing"
+          },
+          "props": {
+           "offset": 0.78
+          },
+          "type": "hsplit"
+         }
+        ],
+        "id": "run-split",
+        "place": {
+         "slot": "center"
+        },
+        "props": {
+         "offset": 0.42
+        },
+        "type": "vsplit"
+       }
+      ],
+      "id": "tab-run",
+      "place": {
+       "title": "Runners"
+      },
+      "type": "border"
+     },
+     {
+      "children": [
+       {
+        "children": [
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "smb-up-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "smb-up-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "smb-up-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "smb-up-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "smb-up-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "smb-up-card",
+          "props": {
+           "title": "Shares"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "smb-pend-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "smb-pend-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "smb-pend-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "smb-pend-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "smb-pend-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "smb-pend-card",
+          "props": {
+           "title": "Pending writes"
+          },
+          "type": "card"
+         },
+         {
+          "children": [
+           {
+            "children": [
+             {
+              "id": "smb-spool-bar",
+              "place": {
+               "minH": 4
+              },
+              "props": {
+               "cornerRadius": 2,
+               "fill": "#64748b"
+              },
+              "type": "rect"
+             },
+             {
+              "id": "smb-spool-main",
+              "props": {
+               "bold": true,
+               "color": "#64748b",
+               "size": 24,
+               "text": "\u2013"
+              },
+              "type": "text"
+             },
+             {
+              "id": "smb-spool-sub",
+              "props": {
+               "text": "waiting for the first refresh",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             },
+             {
+              "id": "smb-spool-sub2",
+              "props": {
+               "text": "",
+               "truncation": "ellipsis"
+              },
+              "type": "label"
+             }
+            ],
+            "id": "smb-spool-box",
+            "place": {
+             "slot": "content"
+            },
+            "type": "vbox"
+           }
+          ],
+          "id": "smb-spool-card",
+          "props": {
+           "title": "Failed commits"
+          },
+          "type": "card"
+         }
+        ],
+        "id": "smb-grid",
+        "place": {
+         "slot": "top"
+        },
+        "props": {
+         "cols": 3
+        },
+        "type": "grid"
+       },
+       {
+        "children": [
+         {
+          "id": "smb-table",
+          "place": {
+           "slot": "content"
+          },
+          "props": {
+           "columnWidths": [
+            "100",
+            "80",
+            "130",
+            "95",
+            "200",
+            "170",
+            "170",
+            "130",
+            "70",
+            "75"
+           ],
+           "columns": [
+            "Name",
+            "Share",
+            "Listen",
+            "Mode",
+            "Users",
+            "Triplestore",
+            "Filehost",
+            "Cache",
+            "Pending",
+            "Spooled"
+           ],
+           "pageSize": 50
+          },
+          "type": "table"
+         }
+        ],
+        "id": "smb-card",
+        "place": {
+         "slot": "center"
+        },
+        "props": {
+         "title": "Shares"
+        },
+        "type": "card"
+       }
+      ],
+      "id": "tab-smb",
+      "place": {
+       "title": "SMB"
+      },
+      "type": "border"
+     }
+    ],
+    "id": "tabs",
+    "place": {
+     "slot": "center"
+    },
+    "type": "tabs"
+   },
+   {
+    "id": "foot",
+    "place": {
+     "slot": "bottom"
+    },
+    "props": {
+     "text": "",
+     "wrap": "word"
+    },
+    "type": "label"
+   }
+  ],
+  "id": "root",
+  "type": "border"
+ },
+ "script": "page.risor",
+ "title": "tie admin"
+}
