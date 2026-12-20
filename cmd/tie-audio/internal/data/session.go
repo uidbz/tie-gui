@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	pwclient "github.com/uidbz/pwplay/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 	tieclient "github.com/uidbz/tie/client"
 
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/config"
@@ -105,7 +105,7 @@ func NewSessionWith(cfg config.AppConfig, mgr *offline.Manager) *Session {
 	s := &Session{
 		Cfg:        cfg,
 		Pwplay:     pw,
-		Backend:    playback.Serialized(playback.NewPwplayRemote(pw)),
+		Backend:    playback.Serialized(playback.NewAudioRemote(pw)),
 		Collection: collection,
 	}
 	if cfg.Offline {

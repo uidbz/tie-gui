@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	pwclient "github.com/uidbz/pwplay/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 )
 
 // playNow replaces the pwplay queue with one stream and starts playback.

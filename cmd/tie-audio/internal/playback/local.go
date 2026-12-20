@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	pwplayer "github.com/uidbz/pwplay/player"
+	pwplayer "github.com/uidbz/tie/tieaudio/player"
 )
 
 // localBackend plays on this device using pwplay's player engine — the same
@@ -110,7 +110,7 @@ func (b *localBackend) Close() error {
 // Engine queue mutations are applied by its decoder loop between decode
 // iterations, so a Status issued right after Enqueue/Remove could otherwise
 // still show the pre-mutation queue — the UI refreshes immediately after
-// these calls (mirroring pwplayRemote's settle waits, but in-process and
+// these calls (mirroring audioRemote's settle waits, but in-process and
 // therefore much faster).
 func (b *localBackend) waitTotal(want int) {
 	for i := 0; i < 200; i++ {

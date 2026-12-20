@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	pwclient "github.com/uidbz/pwplay/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 	"github.com/uidbz/tie/client"
 	"github.com/uidbz/tie/io/putlib"
 )
@@ -191,7 +191,7 @@ func TestPwplayRealServerPlayAlbum(t *testing.T) {
 	albumA := realAlbum(t, 8, 4)
 	albumB := realAlbum(t, 6, 5)
 
-	b := NewPwplayRemote(pwclient.New(realPwplayURL))
+	b := NewAudioRemote(pwclient.New(realPwplayURL))
 	// Stop, and clear only a non-empty queue: a ClearTracks queued onto an
 	// already-empty queue is still pending when PlayAlbum adds, and the
 	// decoder loop may apply it *after* the adds and wipe the new album —

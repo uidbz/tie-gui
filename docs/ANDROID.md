@@ -6,7 +6,7 @@ libmpv+ffmpeg vendored in `third_party/android-libs/` and bundles those native
 libraries into the APK. A libmpv-free build is available via `NOMPV=1`.
 
 tie-audio also packages as an APK through the same script and bundles no
-native libraries — its on-device playback engine (pwplay's pure-Go decoders)
+native libraries — its on-device playback engine (tieaudio's pure-Go decoders)
 outputs through OpenSL ES, an Android system library. See "tie-audio local
 playback" below.
 
@@ -90,11 +90,11 @@ their manifests and permissions are unchanged.
 
 ## tie-audio local playback
 
-tie-audio plays on-device (no pwplay-server) when `Backend = "local"` — the
-default on Android. The engine is pwplay's own `player` package (the same
-code pwplay-server runs: queue, gapless, seek, volume 0–2, pure-Go FLAC /
+tie-audio plays on-device (no tie-audio-server) when `Backend = "local"` — the
+default on Android. The engine is tieaudio's `player` package (the same
+code tie-audio-server runs: queue, gapless, seek, volume 0–2, pure-Go FLAC /
 MP3 / WAV / OGG / Opus decoders) behind a pluggable sink; on Android the
-sink is OpenSL ES (`player/sink_opensl.go` in the pwplay repo), a system
+sink is OpenSL ES (`tieaudio/player/sink_opensl.go` in the tie repo), a system
 library, so the APK bundles no native `.so` and still builds with
 `-tags nompv`. Track URLs (`http://filehost/<hash>`) are downloaded to the
 app cache dir (the driver sets `$TMPDIR`) and decoded by content type, so a

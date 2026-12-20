@@ -43,17 +43,15 @@ model — collection contract, playlists, play history — that tie-audio
 needs). (It was resolved via a `replace` directive to a sibling `../tie`
 checkout until v0.4.2, and again while the media model was unreleased
 before v0.6.0, and was imported as `git.sr.ht/~uid/tie` before the
-sourcehut→GitHub migration.) The pwplay client (`github.com/uidbz/pwplay/client`, stdlib-only
-HTTP client for the pwplay-server REST API that tie-audio's remote backend
-drives) is a pinned dependency the same way; its old vendored copy under
-`cmd/tie-audio/internal/pwplay/` was deleted. tie-audio's **local** playback
-backend uses the same module's `player` package (the engine pwplay-server
-runs). pwplay is pinned to a tagged release (v0.3.0+; its tags are v0.x
-because the module path has no `/v2`, even though its CHANGELOG history
-reaches v2.2.0), so the only `replace` left in `go.mod` is the in-repo Fyne
-fork and a `--recurse-submodules` clone builds on its own. The pwplay
-*server* itself stays in its own repo — tie-audio's `test-env` builds it
-from the sibling `../pwplay` checkout.
+sourcehut→GitHub migration.) The audio engine is no longer a separate module
+either: pwplay was absorbed into tie as `tieaudio` — `tieaudio/player` is the
+engine, `tieaudio/client` the stdlib-only HTTP client for the tie-audio-server
+REST API that tie-audio's remote backend drives, `tieaudio/pipewire` the
+PipeWire backend — so it arrives with the same pinned `github.com/uidbz/tie`
+dependency and there is no separate pwplay pin. tie-audio's **local**
+playback backend uses `tieaudio/player` (the engine tie-audio-server runs),
+and the only `replace` left in `go.mod` is the in-repo Fyne fork, so a
+`--recurse-submodules` clone builds on its own.
 
 Note: the `gallery` library serves `imgview`, `tie-view` and tie-fm's preview
 grid; `tie-audio` has its own UI code and shares only the `tagselection`
@@ -913,9 +911,9 @@ file (setting its `DefaultCollection`, which the tie CLI then follows).
 tie-audio plays through a `PlaybackBackend` interface (16 methods: queue ops,
 transport, seek/volume, `Status()` polling at 500 ms). Two backends:
 
-- **pwplay remote** (`pwplay.go`) — drives a pwplay-server over HTTP.
-- **local** (`local.go`) — pwplay's own `player` engine
-  (`github.com/uidbz/pwplay/player`, the same code pwplay-server runs:
+- **audio remote** (`remote.go`) — drives a tie-audio-server over HTTP.
+- **local** (`local.go`) — tieaudio's `player` engine
+  (`github.com/uidbz/tie/tieaudio/player`, the same code tie-audio-server runs:
   gapless queue, boundary-accurate position, linear gain 0–2, pure-Go
   FLAC/MP3/WAV/OGG/Opus decoders) running in-process, outputting through the
   engine's platform sink: PipeWire on Linux, OpenSL ES on Android

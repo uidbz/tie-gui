@@ -1,5 +1,5 @@
 // Package playback defines the audio playback abstraction used by the UI and
-// its concrete backends. pwplayRemote drives a pwplay-server over HTTP;
+// its concrete backends. audioRemote drives a pwplay-server over HTTP;
 // localBackend plays on the device itself using pwplay's player engine
 // (PipeWire on Linux, OpenSL ES on Android) behind the same interface.
 package playback

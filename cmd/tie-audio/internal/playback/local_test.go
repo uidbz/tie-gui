@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	pwplayer "github.com/uidbz/pwplay/player"
+	pwplayer "github.com/uidbz/tie/tieaudio/player"
 )
 
 // wavFixture renders a 16-bit PCM WAV of a 440 Hz sine.

@@ -82,9 +82,20 @@ func TestOfflinePinPlaybackIntegration(t *testing.T) {
 	if err != nil || len(albums) == 0 {
 		t.Fatalf("finding seeded album: albums=%d err=%v", len(albums), err)
 	}
-	album := albums[0]
-	if album.Kind != AlbumDir {
-		t.Fatalf("seeded album kind = %v, want AlbumDir", album.Kind)
+	// The wall query returns everything tagged offlinesmoke — the seeded
+	// dir plus any playlist a previous run left behind (the playlist this
+	// test creates below is tagged the same). Pick the dir, not albums[0].
+	var album Album
+	found := false
+	for _, a := range albums {
+		if a.Kind == AlbumDir {
+			album = a
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("seeded AlbumDir not among %d offlinesmoke albums", len(albums))
 	}
 	sync := online.OfflineSync()
 	if sync == nil {
@@ -172,6 +183,14 @@ func TestOfflinePinPlaybackIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create playlist: %v", err)
 	}
+	// The playlist subject outlives the test otherwise: every run would
+	// leave one tagged offlinesmoke behind, and the wall query above would
+	// pick one up as a second album. Delete it so the test-env stays clean.
+	defer func() {
+		if err := online.Tie.DeletePlaylist(plUID); err != nil {
+			t.Logf("delete playlist: %v", err)
+		}
+	}()
 	if err := sync.PinPlaylist(context.Background(), plUID, "offline-smoke-playlist", func(offline.ProgressEvent) {}); err != nil {
 		t.Fatalf("pin playlist: %v", err)
 	}

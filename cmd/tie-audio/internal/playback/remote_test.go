@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	pwclient "github.com/uidbz/pwplay/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 )
 
 // fakePwplay is a control-plane-faithful fake of pwplay-server: playlist
 // mutations (add/remove/clear) are queued through channels and applied by a
 // loop goroutine, like the real decoder loop, so a Status issued right after a
 // mutation POST can still show the pre-mutation queue. It lets the tests
-// exercise the real pwplayRemote HTTP client without PipeWire or audio files.
+// exercise the real audioRemote HTTP client without PipeWire or audio files.
 //
 // It also models the engine's track loading: while playing (not paused or
 // stopped) with no decoder loaded, the loop "loads" the track at the current
@@ -244,7 +244,7 @@ func TestPwplayEnqueueSettlesBeforeReturning(t *testing.T) {
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 
-	b := NewPwplayRemote(pwclient.New(srv.URL))
+	b := NewAudioRemote(pwclient.New(srv.URL))
 	if err := b.Enqueue("http://h/a", "http://h/b", "http://h/c"); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestPwplayPlayAlbumReplacesStoppedQueue(t *testing.T) {
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 
-	b := NewPwplayRemote(pwclient.New(srv.URL))
+	b := NewAudioRemote(pwclient.New(srv.URL))
 	if err := b.Enqueue("http://h/old1", "http://h/old2"); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestPwplayPlayAlbumOnEmptyQueueDoesNotClear(t *testing.T) {
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 
-	b := NewPwplayRemote(pwclient.New(srv.URL))
+	b := NewAudioRemote(pwclient.New(srv.URL))
 	news := []string{"http://h/n1", "http://h/n2", "http://h/n3"}
 	if err := b.PlayAlbum(news); err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestPwplayPlayAlbumDoesNotChurnOldQueueWhilePlaying(t *testing.T) {
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 
-	b := NewPwplayRemote(pwclient.New(srv.URL))
+	b := NewAudioRemote(pwclient.New(srv.URL))
 	if err := b.Enqueue("http://h/old1", "http://h/old2", "http://h/old3"); err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestPwplayPlayAlbumFallbackWithoutClear(t *testing.T) {
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 
-	b := NewPwplayRemote(pwclient.New(srv.URL))
+	b := NewAudioRemote(pwclient.New(srv.URL))
 	if err := b.Enqueue("http://h/old1", "http://h/old2", "http://h/old3"); err != nil {
 		t.Fatal(err)
 	}

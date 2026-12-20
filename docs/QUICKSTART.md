@@ -221,7 +221,7 @@ creates that starter scene only when the directory does not exist at all.
   `{state, actions}` outcomes, `${...}` state bindings, named dynamic
   listeners and `scene.parse/encode/new`. Legacy v2 scripts are not executed;
   the page renders data-only with the compile error reported.
-- `tie.audio` PLAY actions stream through a pwplay-server (`-pwplay`,
+- `tie.audio` PLAY actions stream through a tie-audio-server (`-audio`,
   default `http://localhost:8080`); images/documents and `tie.video` use the
   system handler.
 

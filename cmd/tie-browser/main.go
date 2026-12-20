@@ -28,7 +28,7 @@ import (
 	"fyne.io/fyne/v2/driver/software"
 	"fyne.io/fyne/v2/widget"
 
-	pwclient "github.com/uidbz/pwplay/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 	"github.com/uidbz/tie-gui/tieapps"
 	_ "github.com/uidbz/tie-gui/tieapps/admin"
 	"github.com/uidbz/tie-gui/tieconfig"
@@ -54,7 +54,7 @@ func main() {
 	configName := flag.String("config", "", "tie config name or path")
 	collection := flag.String("collection", "", "tie collection (default: config default)")
 	home := flag.String("home", "", "home scene URL (default tie:/scenes/home)")
-	pwplay := flag.String("pwplay", "http://localhost:8080", "pwplay-server for tie.audio playback")
+	audioURL := flag.String("audio", "http://localhost:8080", "tie-audio-server for tie.audio playback")
 	flag.Parse()
 
 	cfg := tieconfig.Load(*configName)
@@ -79,8 +79,8 @@ func main() {
 	}
 
 	tb := newTieBrowser(a, win, tc, store)
-	if *pwplay != "" {
-		tb.pw = pwclient.New(*pwplay)
+	if *audioURL != "" {
+		tb.pw = pwclient.New(*audioURL)
 	}
 	tb.setHome(homeURL)
 	tb.browser.ShowAndRun()

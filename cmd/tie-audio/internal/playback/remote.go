@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	pwclient "github.com/uidbz/pwplay/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 )
 
 // settleTimeout bounds every wait for pwplay's decoder loop to apply a
@@ -15,18 +15,18 @@ import (
 // of the UI waiting on that one operation rather than corrupting it).
 const settleTimeout = 10 * time.Second
 
-// pwplayRemote drives a pwplay-server over HTTP, wrapping pwplay/client. It has
+// audioRemote drives a pwplay-server over HTTP, wrapping pwplay/client. It has
 // no cgo dependency, so it works on Android as well as desktop.
-type pwplayRemote struct {
+type audioRemote struct {
 	c *pwclient.Client
 }
 
-// NewPwplayRemote builds a remote backend over the given pwplay client.
-func NewPwplayRemote(c *pwclient.Client) PlaybackBackend {
-	return &pwplayRemote{c: c}
+// NewAudioRemote builds a remote backend over the given pwplay client.
+func NewAudioRemote(c *pwclient.Client) PlaybackBackend {
+	return &audioRemote{c: c}
 }
 
-func (r *pwplayRemote) Enqueue(urls ...string) error {
+func (r *audioRemote) Enqueue(urls ...string) error {
 	if len(urls) == 0 {
 		return nil
 	}
@@ -50,7 +50,7 @@ func (r *pwplayRemote) Enqueue(urls ...string) error {
 // insert call, so it appends the tracks (they land at the back), waits for the
 // async add to settle so the appended block is addressable, then relocates that
 // block to `at` with a single MoveItems. Appending (at >= len) skips the move.
-func (r *pwplayRemote) Insert(at int, urls ...string) error {
+func (r *audioRemote) Insert(at int, urls ...string) error {
 	if len(urls) == 0 {
 		return nil
 	}
@@ -92,7 +92,7 @@ func (r *pwplayRemote) Insert(at int, urls ...string) error {
 // removing the front oldCount times. Both paths settle on the observably
 // empty queue before returning, so a queue view refreshed right after Clear
 // does not re-show the old queue.
-func (r *pwplayRemote) Clear() error {
+func (r *audioRemote) Clear() error {
 	if err := r.c.ClearTracks(); err == nil {
 		return r.waitPlaylist(nil)
 	}
@@ -117,7 +117,7 @@ func (r *pwplayRemote) Clear() error {
 
 // Remove drops the queue item at index. pwplay applies the removal in its
 // decoder loop, so the caller's next status poll reflects it.
-func (r *pwplayRemote) Remove(index int) error {
+func (r *audioRemote) Remove(index int) error {
 	if index < 0 {
 		return nil
 	}
@@ -145,7 +145,7 @@ func (r *pwplayRemote) Remove(index int) error {
 // *equal* the new tracks — the final length alone matches transiently
 // mid-mutation (old + adds − removes can hit len(urls) early), which is what
 // let the old implementation Play into a half-replaced queue.
-func (r *pwplayRemote) PlayAlbum(urls []string) error {
+func (r *audioRemote) PlayAlbum(urls []string) error {
 	if len(urls) == 0 {
 		return nil
 	}
@@ -199,7 +199,7 @@ func (r *pwplayRemote) PlayAlbum(urls []string) error {
 // settleTimeout. Matching the content, not just the length, makes the wait
 // unambiguous mid-mutation. want == nil waits for the empty queue. A timeout
 // is an error: callers must not Play or MoveItems against an unsettled queue.
-func (r *pwplayRemote) waitPlaylist(want []string) error {
+func (r *audioRemote) waitPlaylist(want []string) error {
 	deadline := time.Now().Add(settleTimeout)
 	for {
 		st, err := r.c.Status()
@@ -229,21 +229,21 @@ func playlistEquals(a, b []string) bool {
 	return true
 }
 
-func (r *pwplayRemote) Play() error                  { return r.c.Play() }
-func (r *pwplayRemote) Pause() error                 { return r.c.Pause() }
-func (r *pwplayRemote) Stop() error                  { return r.c.Stop() }
-func (r *pwplayRemote) Next() error                  { return r.c.Next() }
-func (r *pwplayRemote) Previous() error              { return r.c.Previous() }
-func (r *pwplayRemote) Goto(index int) error         { return r.c.Goto(index) }
-func (r *pwplayRemote) Seek(sec float64) error       { return r.c.Seek(sec) }
-func (r *pwplayRemote) SeekRelative(s float64) error { return r.c.SeekRelative(s) }
-func (r *pwplayRemote) SetVolume(v float64) error    { return r.c.SetVolume(v) }
+func (r *audioRemote) Play() error                  { return r.c.Play() }
+func (r *audioRemote) Pause() error                 { return r.c.Pause() }
+func (r *audioRemote) Stop() error                  { return r.c.Stop() }
+func (r *audioRemote) Next() error                  { return r.c.Next() }
+func (r *audioRemote) Previous() error              { return r.c.Previous() }
+func (r *audioRemote) Goto(index int) error         { return r.c.Goto(index) }
+func (r *audioRemote) Seek(sec float64) error       { return r.c.Seek(sec) }
+func (r *audioRemote) SeekRelative(s float64) error { return r.c.SeekRelative(s) }
+func (r *audioRemote) SetVolume(v float64) error    { return r.c.SetVolume(v) }
 
-func (r *pwplayRemote) MoveItems(from, count, dst int) error {
+func (r *audioRemote) MoveItems(from, count, dst int) error {
 	return r.c.MoveItems(from, count, dst)
 }
 
-func (r *pwplayRemote) Status() (Status, error) {
+func (r *audioRemote) Status() (Status, error) {
 	s, err := r.c.Status()
 	if err != nil {
 		return Status{}, err

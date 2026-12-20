@@ -7,7 +7,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	pwclient "github.com/uidbz/pwplay/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 	tieclient "github.com/uidbz/tie/client"
 
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/config"

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"time"
 
-	pwclient "github.com/uidbz/pwplay/client"
-	pwplayer "github.com/uidbz/pwplay/player"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
+	pwplayer "github.com/uidbz/tie/tieaudio/player"
 )
 
 // PlayRecord is one finished play reported by a backend's play log: the
@@ -40,7 +40,7 @@ type HistorySource interface {
 	History(since uint64) (History, error)
 }
 
-func (r *pwplayRemote) History(since uint64) (History, error) {
+func (r *audioRemote) History(since uint64) (History, error) {
 	h, err := r.c.History(since)
 	if errors.Is(err, pwclient.ErrNoHistory) {
 		return History{}, ErrNoHistory
