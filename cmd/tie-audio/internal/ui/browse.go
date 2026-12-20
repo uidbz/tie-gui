@@ -88,11 +88,15 @@ type browsePage struct {
 	// explorerReturn remembers that the open album was entered from the
 	// transient compact tag explorer, so Back/hardware back returns there
 	// instead of the album wall.
-	explorerReturn    bool
+	explorerReturn bool
 	// setOffline is wired by the App: it flips the whole app between the tie
 	// server and the offline mirror (rebuilding the session). nil when the
 	// app has no offline store.
 	setOffline func(on bool)
+	// importTieConfig is wired by the App: the ☰ menu action that switches to
+	// a tie config file picked by the user (persisting the path and rebuilding
+	// the session).
+	importTieConfig   func()
 	onExplorerToggled func(bool)
 
 	// Free-text search state. searchEntry/searchStatus live in the desktop
@@ -292,6 +296,9 @@ func newBrowsePage(app fyne.App, win fyne.Window, session *data.Session, covers 
 			// clears the tag selection, which feeds the latest albums.
 			fyne.NewMenuItem("Latest albums", b.showLatest),
 			fyne.NewMenuItem("Downloaded albums", b.showDownloaded),
+		}
+		if b.importTieConfig != nil {
+			items = append(items, fyne.NewMenuItem("Import tie config…", b.importTieConfig))
 		}
 		// The whole-app offline toggle: the session rebuilds against the
 		// pinned mirror. Offered whenever the app has an offline store.

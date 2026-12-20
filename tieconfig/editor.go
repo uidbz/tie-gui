@@ -32,18 +32,33 @@ import (
 // Persisting to savePath (under Dir) is what makes settings survive an Android
 // reinstall.
 func Editor(cfg client.Config, savePath, active string, onSelect func(name string), onApply func(client.Config)) fyne.CanvasObject {
+	editor, _ := EditorWithReload(cfg, func() string { return savePath }, active, onSelect, onApply)
+	return editor
+}
+
+// EditorWithReload is Editor for apps that can switch to another tie config
+// file at runtime (importing a config): it returns the form plus a reload
+// function that repopulates the collection list and fields from the newly
+// active config without rebuilding the widgets. savePath is a function so the
+// next Apply writes to the currently active config file, and reload takes the
+// new config and the collection the app is bound to.
+func EditorWithReload(cfg client.Config, savePath func() string, active string, onSelect func(name string), onApply func(client.Config)) (fyne.CanvasObject, func(client.Config, string)) {
 	// Edit a copy with cloned maps; mutations only reach the caller on Apply.
 	cfg = clone(cfg)
 	ensureCollections(&cfg)
 
-	if _, ok := cfg.Collections[active]; !ok {
-		active = cfg.DefaultCollection
-	}
-	if _, ok := cfg.Collections[active]; !ok {
-		if ks := collectionKeys(cfg); len(ks) > 0 {
-			active = ks[0]
+	normalizeActive := func(name string) string {
+		if _, ok := cfg.Collections[name]; !ok {
+			name = cfg.DefaultCollection
 		}
+		if _, ok := cfg.Collections[name]; !ok {
+			if ks := collectionKeys(cfg); len(ks) > 0 {
+				name = ks[0]
+			}
+		}
+		return name
 	}
+	active = normalizeActive(active)
 
 	collKey := widget.NewEntry()
 	namespace := widget.NewEntry()
@@ -269,7 +284,15 @@ func Editor(cfg client.Config, savePath, active string, onSelect func(name strin
 	applyBtn := widget.NewButton("Apply connection", func() {
 		saved, key := formConfig(true)
 
-		if err := conf.WriteConfig(savePath, saved); err != nil {
+		path := ""
+		if savePath != nil {
+			path = savePath()
+		}
+		if path == "" {
+			status.SetText("No tie config file selected.")
+			return
+		}
+		if err := conf.WriteConfig(path, saved); err != nil {
 			status.SetText("Save failed: " + err.Error())
 			return
 		}
@@ -283,13 +306,27 @@ func Editor(cfg client.Config, savePath, active string, onSelect func(name strin
 		if onApply != nil {
 			onApply(clone(cfg))
 		}
-		status.SetText("Saved to " + savePath)
+		status.SetText("Saved to " + path)
 	})
+
+	// reload swaps the config being edited after the app imported another tie
+	// config file: the collection list, form fields and effective target all
+	// follow the new file, and the next Apply writes through savePath.
+	reload := func(next client.Config, active string) {
+		cfg = clone(next)
+		ensureCollections(&cfg)
+		active = normalizeActive(active)
+		dropdown.Options = collectionKeys(cfg)
+		dropdown.Refresh()
+		setSelected(active)
+		loadIntoForm(active)
+		status.SetText("")
+	}
 
 	return container.NewVScroll(container.NewVBox(
 		collRow, form, target, clearDBBtn,
 		container.NewHBox(testBtn, applyBtn), status,
-	))
+	)), reload
 }
 
 // collectionKeys returns the config's collection names, sorted.

@@ -47,9 +47,9 @@ func (a *App) buildSettingsTab() *container.TabItem {
 	server.SetText(a.session.Cfg.PwplayServer)
 	server.SetPlaceHolder("http://host:8080")
 
-	tieCfg := widget.NewEntry()
-	tieCfg.SetText(a.session.Cfg.TieConfig)
-	tieCfg.SetPlaceHolder("(blank = tie default config)")
+	tieCfgEntry := widget.NewEntry()
+	tieCfgEntry.SetText(a.session.Cfg.TieConfig)
+	tieCfgEntry.SetPlaceHolder("(blank = tie default config)")
 
 	fileHost := widget.NewEntry()
 	fileHost.SetText(a.session.Cfg.FileHost)
@@ -129,7 +129,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 		return config.AppConfig{
 			Backend:      backendValue(),
 			PwplayServer: server.Text,
-			TieConfig:    tieCfg.Text,
+			TieConfig:    tieCfgEntry.Text,
 			FileHost:     fileHost.Text,
 			// Preserve the collection selection, column customization, wall view
 			// choice, tag explorer preferences and layout override: the collection
@@ -154,7 +154,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 	form := widget.NewForm(
 		widget.NewFormItem("playback", backend),
 		widget.NewFormItem("pwplay server", server),
-		widget.NewFormItem("tie config", tieCfg),
+		widget.NewFormItem("tie config", tieCfgEntry),
 		widget.NewFormItem("filehost", fileHost),
 		widget.NewFormItem("layout", layout),
 		widget.NewFormItem("", a.layoutInfo),
@@ -164,6 +164,16 @@ func (a *App) buildSettingsTab() *container.TabItem {
 
 	save := widget.NewButton("Save", func() {
 		cfg := current()
+		if cfg.TieConfig != a.session.Cfg.TieConfig {
+			// A different tie config file was typed into the form: resolve its
+			// collection and point the connection editor at the new file too,
+			// so its next Apply does not write the previous config.
+			tieCfg := config.LoadTieConfig(cfg.TieConfig)
+			cfg.TieCollection = tieconfig.AppCollection(tieCfg, cfg.TieCollection, config.DefaultTieCollection)
+			if a.refreshTieConfigUI != nil {
+				a.refreshTieConfigUI(cfg.TieConfig, tieCfg, cfg.TieCollection)
+			}
+		}
 		if err := config.Save(cfg); err != nil {
 			dialog.ShowError(err, a.win)
 			return
@@ -214,8 +224,14 @@ func (a *App) buildSettingsTab() *container.TabItem {
 	// (the live client is never mutated in place, so background fetchers
 	// keep a valid old session) and adoptSession clears everything cached
 	// per connection: cover cache, tree listings, tags and the album wall.
+	// currentTiePath is the tie config file the connection editor edits and
+	// the path the next session rebuild will load. Importing a config from the
+	// ☰ menu updates it in place (refreshTieConfigUI), so this page need not
+	// be rebuilt.
+	currentTiePath := a.session.Cfg.TieConfig
 	switchCollection := func(name string) {
 		cfg := a.session.Cfg
+		cfg.TieConfig = currentTiePath
 		cfg.TieCollection = name
 		if err := config.Save(cfg); err != nil {
 			dialog.ShowError(err, a.win)
@@ -223,7 +239,9 @@ func (a *App) buildSettingsTab() *container.TabItem {
 		}
 		a.applySession(cfg)
 	}
-	connEditor := tieconfig.Editor(a.session.Tie.Config, tieconfig.ResolvePath(a.session.Cfg.TieConfig),
+	connEditor, reloadConnEditor := tieconfig.EditorWithReload(
+		a.session.Tie.Config,
+		func() string { return tieconfig.ResolvePath(currentTiePath) },
 		a.session.Collection,
 		func(name string) {
 			switchCollection(name)
@@ -231,8 +249,18 @@ func (a *App) buildSettingsTab() *container.TabItem {
 		func(saved tieclient.Config) {
 			// The editor has written the tie config file; rebuilding the
 			// session (which reads it back) applies the new connection.
-			a.applySession(a.session.Cfg)
+			cfg := a.session.Cfg
+			cfg.TieConfig = currentTiePath
+			a.applySession(cfg)
 		})
+	// An imported tie config replaces the file this page edits: show the new
+	// path in the app form and repopulate the connection editor from the
+	// loaded config so its next Apply writes to the imported file.
+	a.refreshTieConfigUI = func(path string, tieCfg tieclient.Config, collection string) {
+		currentTiePath = path
+		tieCfgEntry.SetText(path)
+		reloadConnEditor(tieCfg, collection)
+	}
 
 	connLabel := widget.NewLabelWithStyle("Connection (tie config)", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 

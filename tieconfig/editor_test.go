@@ -1,6 +1,7 @@
 package tieconfig
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -184,6 +185,106 @@ func TestEditorApplySwitchesCollection(t *testing.T) {
 	tc := client.NewTieClientFor(saved, saved.DefaultCollection)
 	if info := tc.CollectionInfo(); info.CollectionId != "audio" {
 		t.Fatalf("client bound collection = %q, want audio", info.CollectionId)
+	}
+}
+
+// TestEditorWithReloadSwitchesConfigAndSavePath verifies that importing
+// another tie config repopulates the form and makes the next Apply write to
+// the new file path instead of the one the editor was built with.
+func TestEditorWithReloadSwitchesConfigAndSavePath(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.toml")
+	second := filepath.Join(dir, "second.toml")
+
+	cfg1 := twoCollectionConfig()
+	cfg2 := client.Config{
+		Namespace:         "Collections",
+		TripleStoreURL:    "http://music:1161",
+		DefaultFileHosts:  []string{"default"},
+		FileHosts:         map[string]client.FileHost{"default": {URL: "http://music:1162"}},
+		DefaultCollection: "music",
+		Collections: map[string]client.CollectionEntry{
+			"music": {Namespace: "Collections", Collection: "music", TripleStoreURL: "http://music:1161", FileHosts: []string{"default"}},
+		},
+	}
+
+	savePath := first
+	editor, reload := EditorWithReload(cfg1, func() string { return savePath }, "images", nil, nil)
+	test.NewApp()
+	w := test.NewWindow(editor)
+	defer w.Close()
+
+	savePath = second
+	reload(cfg2, "music")
+
+	var dropdown *widget.Select
+	walk(editor, func(o fyne.CanvasObject) {
+		if s, ok := o.(*widget.Select); ok {
+			dropdown = s
+		}
+	})
+	if dropdown == nil {
+		t.Fatal("dropdown not found")
+	}
+	if len(dropdown.Options) != 1 || dropdown.Options[0] != "music" {
+		t.Fatalf("dropdown options after reload = %v, want [music]", dropdown.Options)
+	}
+
+	var applyBtn *widget.Button
+	walk(editor, func(o fyne.CanvasObject) {
+		if b, ok := o.(*widget.Button); ok && b.Text == "Apply connection" {
+			applyBtn = b
+		}
+	})
+	if applyBtn == nil {
+		t.Fatal("Apply button not found")
+	}
+	applyBtn.OnTapped()
+
+	reloaded, err := client.LoadConfig(second)
+	if err != nil {
+		t.Fatalf("second config was not written: %v", err)
+	}
+	if reloaded.DefaultCollection != "music" {
+		t.Fatalf("saved DefaultCollection = %q, want music", reloaded.DefaultCollection)
+	}
+	if _, ok := reloaded.Collections["music"]; !ok {
+		t.Fatal("saved second config lost the music collection")
+	}
+	if got := reloaded.Collections["music"].TripleStoreURL; got != "http://music:1161" {
+		t.Fatalf("saved music triplestore URL = %q, want http://music:1161", got)
+	}
+}
+
+// TestLoadFileReportsErrors verifies the strict loader used by config import:
+// a good file loads, while a missing or malformed path is an error instead of
+// a silent fallback to the built-in default.
+func TestLoadFileReportsErrors(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.toml")
+	if err := conf.WriteConfig(good, twoCollectionConfig()); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(good)
+	if err != nil {
+		t.Fatalf("LoadFile(good): %v", err)
+	}
+	if cfg.DefaultCollection != "images" {
+		t.Fatalf("LoadFile(good).DefaultCollection = %q, want images", cfg.DefaultCollection)
+	}
+
+	if _, err := LoadFile(filepath.Join(dir, "missing.toml")); err == nil {
+		t.Fatal("LoadFile(missing) succeeded, want an error")
+	}
+	if _, err := LoadFile(""); err == nil {
+		t.Fatal("LoadFile(empty) succeeded, want an error")
+	}
+	bad := filepath.Join(dir, "bad.toml")
+	if err := os.WriteFile(bad, []byte("not = [valid toml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(bad); err == nil {
+		t.Fatal("LoadFile(broken TOML) succeeded, want an error")
 	}
 }
 

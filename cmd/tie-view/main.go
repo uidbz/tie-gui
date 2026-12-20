@@ -60,8 +60,12 @@ func main() {
 		config.AdjustForMobile()
 	}
 
-	tieConfigPath = tieconfig.ResolvePath(*tieConfigName)
-	tieConfig := tieconfig.Load(*tieConfigName)
+	tieConfigArg := *tieConfigName
+	if tieConfigArg == "" {
+		tieConfigArg = myApp.Preferences().String(prefTieConfig)
+	}
+	tieConfigPath = tieconfig.ResolvePath(tieConfigArg)
+	tieConfig := tieconfig.Load(tieConfigArg)
 	if tieHostName != "" {
 		if _, ok := tieConfig.FileHosts[tieHostName]; !ok {
 			fmt.Fprintf(os.Stderr, "No filehost %q in the tie config. Configured filehosts: %s\n", tieHostName, strings.Join(fileHostNames(tieConfig), ", "))
@@ -258,10 +262,12 @@ func main() {
 		}
 	}
 
-	// browseDir and setOffline are declared here so the menu closure below
-	// can reference them; both are assigned once their dependencies exist.
+	// browseDir, setOffline and importTieConfig are declared here so the menu
+	// closure below can reference them; each is assigned once its dependencies
+	// exist.
 	var browseDir func(client.DirUID)
 	var setOffline func(bool)
+	var importTieConfig func()
 
 	viewer.MenuItems = func() []*fyne.MenuItem {
 		label := "Show hidden directories"
@@ -322,6 +328,9 @@ func main() {
 				showDownloaded(viewer, browseDir)
 			}))
 		}
+		if importTieConfig != nil {
+			items = append(items, fyne.NewMenuItem("Import tie config…", importTieConfig))
+		}
 		return items
 	}
 	browseDir = func(uid client.DirUID) { fsTree.showDirUID(uid, "") }
@@ -363,7 +372,31 @@ func main() {
 		fsTree.reset()    // drop cached listings/readers of the old collection
 		clearCurTieDir()
 	}
-	sidebar, reloadTags, refreshGallery := makeSidebar(myWindow, viewer, tieClient, fsTree, browseDir, tagger, quickEditor, activeCollection, onSwitchCollection, onCollectionChanged)
+	sidebar, reloadTags, refreshGallery, reloadConnEditor := makeSidebar(myWindow, viewer, tieClient, fsTree, browseDir, tagger, quickEditor, activeCollection, onSwitchCollection, onCollectionChanged)
+
+	// importTieConfig switches the app to the tie config file picked from the
+	// ☰ menu. The path is remembered in Preferences (so it survives restarts;
+	// an explicit -c flag still overrides it for that launch), the connection
+	// is rebound like a collection switch, and the Settings connection editor
+	// is reloaded so its next Apply edits the imported file rather than the
+	// previous one. A malformed file is reported and leaves the current
+	// connection untouched.
+	importTieConfig = func() {
+		tieconfig.PickConfigFile(myWindow, func(path string) {
+			cfg, err := tieconfig.LoadFile(path)
+			if err != nil {
+				dialog.ShowError(fmt.Errorf("cannot load tie config %s: %w", path, err), myWindow)
+				return
+			}
+			tieConfigPath = tieconfig.ResolvePath(path)
+			myApp.Preferences().SetString(prefTieConfig, path)
+			name := tieconfig.AppCollection(cfg, myApp.Preferences().String(prefTieCollection), "images")
+			onSwitchCollection(cfg, name)
+			reloadConnEditor(cfg, name)
+			reloadTags(true)
+			onCollectionChanged()
+		})
+	}
 
 	// setOffline flips the whole app between the live tie client and the
 	// collection's local mirror: the swap point is the tieRef, so in-flight
@@ -576,14 +609,19 @@ func main() {
 	myWindow.ShowAndRun()
 }
 
-// tieConfigPath is the resolved path the tie config was loaded from and is
-// saved back to by the settings tab. Set once in main.
+// tieConfigPath is the resolved path the active tie config was loaded from
+// and is saved back to by the settings tab. Set at startup and updated when a
+// tie config is imported from the ☰ menu.
 var tieConfigPath string
 
 // prefTieCollection is the Preferences key holding tie-view's own tie
 // collection (profile) selection, so it survives restarts without depending
 // on the tie config's shared DefaultCollection.
 const prefTieCollection = "tie.collection"
+
+// prefTieConfig is the Preferences key remembering the tie config file
+// imported from the ☰ menu, so the app reopens it on the next launch.
+const prefTieConfig = "tie.config"
 
 // fileHostNames returns the sorted names of the filehosts in a tie config,
 // for error messages.
@@ -633,7 +671,7 @@ func applyStartupPage(viewer *gallery.Gallery, tc *client.TieClient, browseDir f
 // the tag lists and the current gallery query after an offline-mode flip
 // (same need as a collection switch: every answer now comes from the other
 // client).
-func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTree *tieFSTree, browseDir func(client.DirUID), tagger *imageTagger, quickEditor fyne.CanvasObject, activeCollection func() string, onSwitchCollection func(client.Config, string), onCollectionChanged func()) (*container.AppTabs, func(bool), func()) {
+func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTree *tieFSTree, browseDir func(client.DirUID), tagger *imageTagger, quickEditor fyne.CanvasObject, activeCollection func() string, onSwitchCollection func(client.Config, string), onCollectionChanged func()) (*container.AppTabs, func(bool), func(), func(client.Config, string)) {
 	tagWidget, reloadTags, refreshGallery := makeTagSidebar(window, viewer, ref, browseDir, tagger, fsTree.refresh)
 	// Pull-to-refresh on the grid retries both feeds: the tag registry and
 	// the tree. This is the recovery path when the app started before the
@@ -650,11 +688,12 @@ func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTre
 			onCollectionChanged()
 		}
 	}
+	settingsTab, reloadConnEditor := makeSettingsTab(ref, activeCollection, onSwitchCollection, onApply, quickEditor)
 	return container.NewAppTabs(
 		container.NewTabItem("Tags", tagWidget),
 		container.NewTabItem("Files", fsTree.tree),
-		makeSettingsTab(ref, activeCollection, onSwitchCollection, onApply, quickEditor),
-	), reloadTags, refreshGallery
+		settingsTab,
+	), reloadTags, refreshGallery, reloadConnEditor
 }
 
 // collectionNames returns the sorted collection names of a tie config.

@@ -15,6 +15,8 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
+	tieclient "github.com/uidbz/tie/client"
+
 	"github.com/uidbz/tie-gui/gallery"
 
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/config"
@@ -188,6 +190,11 @@ type App struct {
 	// settingsContent is the Settings tab's content object, reused when the
 	// settings view is opened full-screen (compact bottom nav bar).
 	settingsContent fyne.CanvasObject
+	// refreshTieConfigUI, set by buildSettingsTab, updates the Settings page
+	// after the tie config file changes (an import from the ☰ menu): the
+	// "tie config" entry shows path and the connection editor reloads from cfg
+	// and saves to the new path. nil until the settings page is built.
+	refreshTieConfigUI func(path string, cfg tieclient.Config, collection string)
 	// layoutInfo is the Settings hint describing the layout in effect (see
 	// refreshLayoutInfo).
 	layoutInfo *widget.Label
@@ -497,6 +504,8 @@ func NewApp(win fyne.Window, session *data.Session) *App {
 	// The ☰ "Work offline" switch flips the whole app between the tie
 	// server and the pinned mirror by rebuilding the session.
 	a.browse.setOffline = a.setOfflineMode
+	// The ☰ "Import tie config…" action switches to a picked config file.
+	a.browse.importTieConfig = a.importTieConfig
 	// The Settings tab lives in the sidebar (Tags / Files / Settings, like
 	// tie-view); the same tab item is reused to open the settings view.
 	settingsTab := a.buildSettingsTab()

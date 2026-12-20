@@ -19,9 +19,12 @@ import (
 // client for that collection and remembers it as this app's own profile
 // (only Apply writes the tie file); onApply then runs (e.g. to reload the
 // tag list). The client arrives through tieRef so the editor always reads
-// the CURRENT live config, not one captured at sidebar build time.
-func makeSettingsTab(ref *tieRef, activeCollection func() string, onSwitchCollection func(client.Config, string), onApply func(), quickEditor fyne.CanvasObject) *container.TabItem {
-	editor := tieconfig.Editor(ref.get().Config, tieConfigPath, activeCollection(),
+// the CURRENT live config, not one captured at sidebar build time. The
+// returned reload function repopulates the editor after an imported tie
+// config file replaces the active one (tieConfigPath is updated first, so the
+// editor's save path follows).
+func makeSettingsTab(ref *tieRef, activeCollection func() string, onSwitchCollection func(client.Config, string), onApply func(), quickEditor fyne.CanvasObject) (*container.TabItem, func(client.Config, string)) {
+	editor, reloadEditor := tieconfig.EditorWithReload(ref.get().Config, func() string { return tieConfigPath }, activeCollection(),
 		func(name string) {
 			onSwitchCollection(ref.get().Config, name)
 			if onApply != nil {
@@ -45,7 +48,7 @@ func makeSettingsTab(ref *tieRef, activeCollection func() string, onSwitchCollec
 		container.NewTabItem("Quick tags", quickEditor),
 		makeStartupTab(fyne.CurrentApp()),
 	)
-	return container.NewTabItem("Settings", container.NewBorder(nil, nil, nil, nil, tabs))
+	return container.NewTabItem("Settings", container.NewBorder(nil, nil, nil, nil, tabs)), reloadEditor
 }
 
 // Startup page Preferences: what the gallery shows at launch on the desktop

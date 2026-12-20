@@ -63,3 +63,14 @@ func Load(name string) client.Config {
 	}
 	return c
 }
+
+// LoadFile loads an explicitly picked tie config file (from a file dialog or
+// an imported path). Unlike Load, it reports a missing or malformed file
+// instead of silently falling back to the built-in default, so a failed import
+// can keep the current connection and show the error.
+func LoadFile(path string) (client.Config, error) {
+	if path == "" {
+		return client.Config{}, fmt.Errorf("no tie config file selected")
+	}
+	return client.LoadConfig(ResolvePath(path))
+}
