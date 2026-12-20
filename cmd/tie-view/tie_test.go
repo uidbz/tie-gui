@@ -74,22 +74,22 @@ func TestTieReaderStreamURLCarriesCredentials(t *testing.T) {
 	}{
 		{
 			"credentials folded into the userinfo",
-			client.FileHost{URL: "http://storage:1162", Username: "tie", Password: "s3cret"},
+			client.FileHost{URL: "http://fh:1162", Username: "tie", Password: "s3cret"},
 			"tie", "s3cret",
 		},
 		{
 			"an open host stays plain: no userinfo at all",
-			client.FileHost{URL: "http://storage:1162"},
+			client.FileHost{URL: "http://fh:1162"},
 			"", "",
 		},
 		{
 			"userinfo already in the URL is not doubled",
-			client.FileHost{URL: "http://already@storage:1162", Username: "tie", Password: "s3cret"},
+			client.FileHost{URL: "http://already@fh:1162", Username: "tie", Password: "s3cret"},
 			"already", "",
 		},
 		{
 			"a generated password with reserved characters survives the round trip",
-			client.FileHost{URL: "http://storage:1162", Username: "tie", Password: "p@ss:w/rd#x"},
+			client.FileHost{URL: "http://fh:1162", Username: "tie", Password: "p@ss:w/rd#x"},
 			"tie", "p@ss:w/rd#x",
 		},
 	}
@@ -101,8 +101,8 @@ func TestTieReaderStreamURLCarriesCredentials(t *testing.T) {
 			if err != nil {
 				t.Fatalf("StreamURL = %q does not parse: %v", got, err)
 			}
-			if u.Host != "storage:1162" || u.Path != "/abc123" {
-				t.Errorf("StreamURL = %q, want host storage:1162 and path /abc123", got)
+			if u.Host != "fh:1162" || u.Path != "/abc123" {
+				t.Errorf("StreamURL = %q, want host fh:1162 and path /abc123", got)
 			}
 			if tt.wantUser == "" {
 				if u.User != nil {

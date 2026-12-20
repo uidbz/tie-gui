@@ -23,22 +23,22 @@ func TestStreamURLCarriesFilehostCredentials(t *testing.T) {
 	}{
 		{
 			"credentials folded into the userinfo",
-			client.FileHost{URL: "http://storage:1162", Username: "tie", Password: "s3cret"},
+			client.FileHost{URL: "http://fh:1162", Username: "tie", Password: "s3cret"},
 			"tie", "s3cret", "/abc123",
 		},
 		{
 			"an open host stays plain: no userinfo at all",
-			client.FileHost{URL: "http://storage:1162"},
+			client.FileHost{URL: "http://fh:1162"},
 			"", "", "/abc123",
 		},
 		{
 			"userinfo already in the URL is not doubled",
-			client.FileHost{URL: "http://already@storage:1162", Username: "tie", Password: "s3cret"},
+			client.FileHost{URL: "http://already@fh:1162", Username: "tie", Password: "s3cret"},
 			"already", "", "/abc123",
 		},
 		{
 			"a generated password with reserved characters survives the round trip",
-			client.FileHost{URL: "http://storage:1162", Username: "tie", Password: "p@ss:w/rd#x"},
+			client.FileHost{URL: "http://fh:1162", Username: "tie", Password: "p@ss:w/rd#x"},
 			"tie", "p@ss:w/rd#x", "/abc123",
 		},
 	}
@@ -54,8 +54,8 @@ func TestStreamURLCarriesFilehostCredentials(t *testing.T) {
 			if err != nil {
 				t.Fatalf("StreamURL = %q does not parse: %v", got, err)
 			}
-			if u.Host != "storage:1162" {
-				t.Errorf("StreamURL = %q, host = %q, want storage:1162", got, u.Host)
+			if u.Host != "fh:1162" {
+				t.Errorf("StreamURL = %q, host = %q, want fh:1162", got, u.Host)
 			}
 			if u.Path != tt.wantPath {
 				t.Errorf("StreamURL = %q, path = %q, want %q", got, u.Path, tt.wantPath)
@@ -86,7 +86,7 @@ func TestStreamURLCarriesFilehostCredentials(t *testing.T) {
 // and takes path.Base(u.Path), so userinfo must not leak into the key — this
 // pins that, because the play log now records URLs that carry credentials.
 func TestTrackKeyFromURLIgnoresUserinfo(t *testing.T) {
-	raw := "http://tie:s3cret@storage:1162/abc123"
+	raw := "http://tie:s3cret@fh:1162/abc123"
 	if got := TrackKeyFromURL(raw); got != "abc123" {
 		t.Errorf("TrackKeyFromURL(%q) = %q, want abc123", raw, got)
 	}
