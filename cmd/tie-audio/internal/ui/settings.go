@@ -263,6 +263,11 @@ func (a *App) buildSettingsTab() *container.TabItem {
 	}
 
 	connLabel := widget.NewLabelWithStyle("Connection (tie config)", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	// Import is reachable from Settings as well as the ☰ menu: Settings is the
+	// natural place to look for loading another tie config. It runs the same
+	// picker/persist/rebuild flow and refreshes this page's editor in place.
+	importBtn := widget.NewButton("Import tie config…", a.importTieConfig)
+	connHeader := container.NewBorder(nil, nil, nil, importBtn, connLabel)
 
 	// The page is a nested border: the app form sits in the top section, the
 	// connection editor is the center and gets all remaining space. The
@@ -274,7 +279,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 		container.NewBorder(
 			container.NewVBox(form, container.NewHBox(save, test)),
 			nil, nil, nil,
-			container.NewBorder(connLabel, nil, nil, nil, connEditor),
+			container.NewBorder(connHeader, nil, nil, nil, connEditor),
 		))
 	a.refreshLayoutInfo()
 	return container.NewTabItemWithIcon("Settings", theme.SettingsIcon(), content)

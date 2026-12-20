@@ -26,7 +26,7 @@ func TestSettingsTabWrapsTabsInBorder(t *testing.T) {
 	tieConfigPath = t.TempDir() + "/config.toml"
 
 	tab, _ := makeSettingsTab(newTieRef(tc), func() string { return "testing" },
-		func(client.Config, string) {}, func() {}, widget.NewLabel("quick"))
+		func(client.Config, string) {}, func() {}, widget.NewLabel("quick"), nil)
 
 	inner, ok := tab.Content.(*fyne.Container)
 	if !ok || inner.Layout == nil {

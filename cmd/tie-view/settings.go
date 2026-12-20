@@ -23,7 +23,7 @@ import (
 // returned reload function repopulates the editor after an imported tie
 // config file replaces the active one (tieConfigPath is updated first, so the
 // editor's save path follows).
-func makeSettingsTab(ref *tieRef, activeCollection func() string, onSwitchCollection func(client.Config, string), onApply func(), quickEditor fyne.CanvasObject) (*container.TabItem, func(client.Config, string)) {
+func makeSettingsTab(ref *tieRef, activeCollection func() string, onSwitchCollection func(client.Config, string), onApply func(), quickEditor fyne.CanvasObject, importTieConfig func()) (*container.TabItem, func(client.Config, string)) {
 	editor, reloadEditor := tieconfig.EditorWithReload(ref.get().Config, func() string { return tieConfigPath }, activeCollection(),
 		func(name string) {
 			onSwitchCollection(ref.get().Config, name)
@@ -43,8 +43,17 @@ func makeSettingsTab(ref *tieRef, activeCollection func() string, onSwitchCollec
 	// tiny height, so the tab content collapses and only the editor's
 	// dropdown row is visible. Anchoring the tabs in a border center gives
 	// them a stable frame to fill instead.
+	// The import action sits above the connection editor too: Settings is the
+	// natural place to look for loading another tie config, and the same
+	// picker/reload flow serves both entry points.
+	importBtn := widget.NewButton("Import tie config…", func() {
+		if importTieConfig != nil {
+			importTieConfig()
+		}
+	})
+	connection := container.NewBorder(container.NewVBox(importBtn, widget.NewSeparator()), nil, nil, nil, editor)
 	tabs := container.NewAppTabs(
-		container.NewTabItem("Connection", editor),
+		container.NewTabItem("Connection", connection),
 		container.NewTabItem("Quick tags", quickEditor),
 		makeStartupTab(fyne.CurrentApp()),
 	)

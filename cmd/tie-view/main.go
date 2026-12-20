@@ -372,7 +372,11 @@ func main() {
 		fsTree.reset()    // drop cached listings/readers of the old collection
 		clearCurTieDir()
 	}
-	sidebar, reloadTags, refreshGallery, reloadConnEditor := makeSidebar(myWindow, viewer, tieClient, fsTree, browseDir, tagger, quickEditor, activeCollection, onSwitchCollection, onCollectionChanged)
+	sidebar, reloadTags, refreshGallery, reloadConnEditor := makeSidebar(myWindow, viewer, tieClient, fsTree, browseDir, tagger, quickEditor, activeCollection, onSwitchCollection, onCollectionChanged, func() {
+		if importTieConfig != nil {
+			importTieConfig()
+		}
+	})
 
 	// importTieConfig switches the app to the tie config file picked from the
 	// ☰ menu. The path is remembered in Preferences (so it survives restarts;
@@ -671,7 +675,7 @@ func applyStartupPage(viewer *gallery.Gallery, tc *client.TieClient, browseDir f
 // the tag lists and the current gallery query after an offline-mode flip
 // (same need as a collection switch: every answer now comes from the other
 // client).
-func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTree *tieFSTree, browseDir func(client.DirUID), tagger *imageTagger, quickEditor fyne.CanvasObject, activeCollection func() string, onSwitchCollection func(client.Config, string), onCollectionChanged func()) (*container.AppTabs, func(bool), func(), func(client.Config, string)) {
+func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTree *tieFSTree, browseDir func(client.DirUID), tagger *imageTagger, quickEditor fyne.CanvasObject, activeCollection func() string, onSwitchCollection func(client.Config, string), onCollectionChanged func(), importTieConfig func()) (*container.AppTabs, func(bool), func(), func(client.Config, string)) {
 	tagWidget, reloadTags, refreshGallery := makeTagSidebar(window, viewer, ref, browseDir, tagger, fsTree.refresh)
 	// Pull-to-refresh on the grid retries both feeds: the tag registry and
 	// the tree. This is the recovery path when the app started before the
@@ -688,7 +692,7 @@ func makeSidebar(window fyne.Window, viewer *gallery.Gallery, ref *tieRef, fsTre
 			onCollectionChanged()
 		}
 	}
-	settingsTab, reloadConnEditor := makeSettingsTab(ref, activeCollection, onSwitchCollection, onApply, quickEditor)
+	settingsTab, reloadConnEditor := makeSettingsTab(ref, activeCollection, onSwitchCollection, onApply, quickEditor, importTieConfig)
 	return container.NewAppTabs(
 		container.NewTabItem("Tags", tagWidget),
 		container.NewTabItem("Files", fsTree.tree),
