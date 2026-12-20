@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"io"
 	"log"
 	"sync/atomic"
 	"time"
@@ -47,13 +48,13 @@ type PlayNotifier interface {
 // written them to tie even if the app is killed first. "" keeps the log in
 // memory.
 //
-// cachePath, when non-nil, is the embedder's persistent on-device cache: it is
-// consulted for every http(s) queue entry before download (see
-// pwplayer.PlayerOptions.CachePath), so a cached track plays at once and a
-// miss is fetched into the cache instead of a throwaway temp file. nil keeps
-// the plain download-every-play behaviour.
-func NewLocal(playLogPath string, cachePath func(url string) (string, error)) (PlaybackBackend, error) {
-	return newLocalWith(nil, playLogPath, cachePath)
+// cachePath and cacheStream, when non-nil, are the embedder's persistent
+// on-device cache (see pwplayer.PlayerOptions.CachePath / CacheStream): a
+// cached track plays at once, an on-demand miss streams and is tee'd into the
+// cache, and a pre-fetch miss is downloaded into it. nil keeps the plain
+// download-every-play behaviour.
+func NewLocal(playLogPath string, cachePath func(url string, prime bool) (string, error), cacheStream func(url string, body io.Reader, contentType string) (io.ReadCloser, error)) (PlaybackBackend, error) {
+	return newLocalWith(nil, playLogPath, cachePath, cacheStream)
 }
 
 // IsLocal reports whether b is the on-device backend — used to decide
@@ -77,10 +78,10 @@ func (b *localBackend) IsLocalBackend() bool { return true }
 // newLocalWithSink is NewLocal with a sink-factory seam for tests (in-memory
 // play log, no cache).
 func newLocalWithSink(sink pwplayer.SinkFactory) (PlaybackBackend, error) {
-	return newLocalWith(sink, "", nil)
+	return newLocalWith(sink, "", nil, nil)
 }
 
-func newLocalWith(sink pwplayer.SinkFactory, playLogPath string, cachePath func(url string) (string, error)) (PlaybackBackend, error) {
+func newLocalWith(sink pwplayer.SinkFactory, playLogPath string, cachePath func(url string, prime bool) (string, error), cacheStream func(url string, body io.Reader, contentType string) (io.ReadCloser, error)) (PlaybackBackend, error) {
 	plays, err := pwplayer.OpenPlayLog(playLogPath, "tie-audio", 2000)
 	if err != nil {
 		log.Printf("tie-audio: play log %s: %v (keeping plays in memory)", playLogPath, err)
@@ -91,6 +92,7 @@ func newLocalWith(sink pwplayer.SinkFactory, playLogPath string, cachePath func(
 		StartPaused: true,
 		Sink:        sink,
 		CachePath:   cachePath,
+		CacheStream: cacheStream,
 		OnPlay: func(r pwplayer.PlayRecord) {
 			if _, err := plays.Append(r); err != nil {
 				log.Printf("tie-audio: play log: %v", err)

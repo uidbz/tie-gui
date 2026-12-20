@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,12 +28,12 @@ const defaultCacheCap = 3 << 30 // 3 GiB
 // addressed, atomically written, hash-verified — in a dedicated directory, and
 // evicts least-recently-used blobs once the cache passes its cap.
 //
-// It backs the player's CachePath hook: a hit returns the blob's playback link
-// and marks it recently used, so a cached track plays at once with no network;
-// a miss downloads the blob into the cache first, so every blob is fetched
-// exactly once. An empty path (unknown format, no hash) or a fetch error makes
-// the player fall back to its own temp-file download, so a cache problem
-// degrades to the plain behaviour instead of failing playback.
+// It backs the player's cache hooks: path() resolves a URL to a cached blob's
+// playback link (a hit plays at once; a pre-fetch miss downloads it in full),
+// and stream() tee's a live HTTP body into the cache so a track that is not
+// cached yet still plays as soon as its first seconds arrive. An empty path or
+// a cache failure makes the player fall back to its own temp-file download, so
+// a cache problem degrades to the plain behaviour instead of failing playback.
 type playbackCache struct {
 	blobs     *offline.BlobStore
 	host      client.FileHost
@@ -57,10 +58,13 @@ func newPlaybackCache(dir string, capBytes int64, host client.FileHost, http *ht
 }
 
 // path resolves a stream URL to a local playback path, for the player's
-// CachePath hook. It returns "" with no error when the URL carries no blob hash
-// or the format is unknown, so the player downloads and decodes by content
-// type instead.
-func (c *playbackCache) path(rawURL string) (string, error) {
+// CachePath hook. prime says why: a pre-fetch (prime=true) downloads a miss
+// into the cache in full and returns its path, so the track is ready before it
+// is needed; an on-demand open (prime=false) returns "" on a miss and lets the
+// player stream the URL through stream() instead of blocking on the download.
+// It returns "" with no error when the URL carries no blob hash or the format
+// is unknown, so the player downloads and decodes by content type instead.
+func (c *playbackCache) path(rawURL string, prime bool) (string, error) {
 	hash := cacheHashFromURL(rawURL)
 	if hash == "" {
 		return "", nil
@@ -73,11 +77,111 @@ func (c *playbackCache) path(rawURL string) (string, error) {
 		c.touch(hash)
 		return c.blobs.PlaybackPath(hash, ext)
 	}
+	if !prime {
+		// On-demand miss: the player streams the URL (and tee's it into the
+		// cache via stream). Do not block on a full download here.
+		return "", nil
+	}
 	if err := c.blobs.Download(context.Background(), c.http, c.host, hash); err != nil {
 		return "", err
 	}
 	c.evict()
 	return c.blobs.PlaybackPath(hash, ext)
+}
+
+// stream tee's an HTTP response body into the cache, for the player's
+// CacheStream hook on an on-demand miss. The returned reader passes the body
+// through to the decoder — so playback starts as bytes arrive — while writing
+// the same bytes to a staging file. When the body reaches EOF the stage is
+// hash-verified and renamed into the store; when the reader is closed early
+// (the track was skipped) the partial stage is discarded. A URL whose hash or
+// format is unknown is passed through uncached.
+func (c *playbackCache) stream(rawURL string, body io.Reader, contentType string) (io.ReadCloser, error) {
+	hash := cacheHashFromURL(rawURL)
+	ext := offline.MediaTypeExt(c.mediaType(hash))
+	if hash == "" || ext == "" {
+		if rc, ok := body.(io.ReadCloser); ok {
+			return rc, nil
+		}
+		return io.NopCloser(body), nil
+	}
+	shardDir := filepath.Dir(c.blobs.Path(hash))
+	if err := os.MkdirAll(shardDir, 0o700); err != nil {
+		return nil, err
+	}
+	staging, err := os.CreateTemp(shardDir, ".stream-*")
+	if err != nil {
+		return nil, err
+	}
+	return &cacheTee{
+		r:        body,
+		w:        staging,
+		hash:     hash,
+		blobPath: c.blobs.Path(hash),
+	}, nil
+}
+
+// cacheTee is an io.ReadCloser that copies everything it reads to a staging
+// file, finalising the cached blob when the source reaches EOF and discarding
+// the partial stage when it is closed first.
+type cacheTee struct {
+	r         io.Reader
+	w         *os.File
+	hash      string
+	blobPath  string
+	finalised bool
+}
+
+func (t *cacheTee) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if n > 0 {
+		// Write the bytes we read even if this call also returned io.EOF —
+		// a reader may deliver the final chunk and EOF together, and the
+		// stage must hold the whole body before it is verified.
+		if _, werr := t.w.Write(p[:n]); werr != nil && err == nil {
+			err = werr
+		}
+	}
+	if err == io.EOF && !t.finalised {
+		t.finalise()
+	}
+	return n, err
+}
+
+// finalise verifies the staged bytes hash to the expected blob and moves them
+// into the store. A mismatch or I/O error leaves nothing cached (the player
+// still has the bytes it read; the next play re-fetches).
+func (t *cacheTee) finalise() {
+	t.finalised = true
+	t.w.Close()
+	name := t.w.Name()
+	f, err := os.Open(name)
+	if err != nil {
+		os.Remove(name)
+		return
+	}
+	got, herr := metadata.HashReader(f)
+	f.Close()
+	if herr != nil || got != t.hash {
+		os.Remove(name)
+		return
+	}
+	if err := os.Rename(name, t.blobPath); err != nil {
+		os.Remove(name)
+	}
+}
+
+// Close discards an unfinished stage and closes the source. It is safe to call
+// after finalise (the common case: the decoder reads to EOF, then closes).
+func (t *cacheTee) Close() error {
+	if !t.finalised {
+		t.w.Close()
+		os.Remove(t.w.Name())
+	}
+	if rc, ok := t.r.(io.Closer); ok {
+		return rc.Close()
+	}
+	return nil
 }
 
 // touch marks a blob recently used so LRU eviction keeps it: its mtime becomes
@@ -137,15 +241,16 @@ func cacheHashFromURL(rawURL string) string {
 	return ""
 }
 
-// newSessionPlaybackCache builds the on-device playback cache hook for a
+// newSessionPlaybackCache builds the on-device playback cache hooks for a
 // session: the blob cache under the app state dir, fetching from the session's
 // filehost and resolving formats through the session's media-type lookup. It
-// returns nil when no filehost is configured or the cache directory cannot be
-// opened, in which case the local backend downloads every play as before.
-func newSessionPlaybackCache(s *Session) func(url string) (string, error) {
+// returns nil hooks when no filehost is configured or the cache directory
+// cannot be opened, in which case the local backend downloads every play and
+// streams none as before.
+func newSessionPlaybackCache(s *Session) (func(url string, prime bool) (string, error), func(url string, body io.Reader, contentType string) (io.ReadCloser, error)) {
 	host := s.Host()
 	if host.URL == "" {
-		return nil
+		return nil, nil
 	}
 	cache, err := newPlaybackCache(
 		filepath.Join(config.StateDir(), "blobs"),
@@ -155,7 +260,7 @@ func newSessionPlaybackCache(s *Session) func(url string) (string, error) {
 		s.dbMediaType,
 	)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return cache.path
+	return cache.path, cache.stream
 }
