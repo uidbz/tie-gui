@@ -200,7 +200,11 @@ func (n *nowPlayingPage) Object() fyne.CanvasObject { return n.object }
 func (n *nowPlayingPage) apply(st transportState) {
 	applyPlayIcon(n.play, st.playing)
 	n.title.SetText(st.title)
-	n.subtitle.SetText(st.subtitle)
+	sub := st.subtitle
+	if st.buffering {
+		sub = loadingText
+	}
+	n.subtitle.SetText(sub)
 	applySeek(n.seek, n.pos, n.dur, st)
 	if st.applyVolume {
 		n.volume.SetValue(st.volume)

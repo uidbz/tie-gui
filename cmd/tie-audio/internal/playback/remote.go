@@ -252,6 +252,7 @@ func (r *audioRemote) Status() (Status, error) {
 		Playing:       s.Playing,
 		Paused:        s.Paused,
 		Stopped:       s.Stopped,
+		Buffering:     s.Buffering,
 		CurrentTrack:  s.CurrentTrack,
 		CurrentFile:   s.CurrentFile,
 		Playlist:      s.Playlist,

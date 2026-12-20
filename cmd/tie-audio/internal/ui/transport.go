@@ -23,12 +23,21 @@ const pollInterval = 500 * time.Millisecond
 // transportState is a status snapshot rendered for display: everything a
 // transport view needs, with the decisions about what to apply already made by
 // the player (which owns the slider-echo guards).
+// loadingText is what the transport shows in place of the track's subtitle
+// while a track is buffering — clearer than a play icon that claims sound has
+// started when the ring is still filling.
+const loadingText = "Loading…"
+
 type transportState struct {
-	playing  bool
-	title    string // now-playing track title, or a placeholder
-	subtitle string // artist · album, empty when unknown
-	position float64
-	duration float64
+	playing bool
+	// buffering is true while playback is running but the ring holds too little
+	// audio to play smoothly (a track still streaming in, or an underrun). Views
+	// show a loading state instead of implying sound has started.
+	buffering bool
+	title     string // now-playing track title, or a placeholder
+	subtitle  string // artist · album, empty when unknown
+	position  float64
+	duration  float64
 	// volume is the user-facing volume level 0…1 (see volumeLevel), not the
 	// backend's linear gain.
 	volume float64
@@ -532,6 +541,7 @@ func (p *player) apply(s playback.Status) {
 
 	st := transportState{
 		playing:       s.Playing,
+		buffering:     s.Buffering,
 		title:         now.title,
 		subtitle:      now.subtitle,
 		position:      pos,

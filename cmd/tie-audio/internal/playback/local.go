@@ -243,6 +243,7 @@ func (b *localBackend) Status() (Status, error) {
 		Playing:       b.p.IsPlaying(),
 		Paused:        b.p.IsPaused(),
 		Stopped:       b.p.IsStopped(),
+		Buffering:     b.p.IsBuffering(),
 		CurrentTrack:  current,
 		CurrentFile:   b.p.CurrentFile(),
 		Playlist:      playlist,

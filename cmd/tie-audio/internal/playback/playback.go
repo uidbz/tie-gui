@@ -7,9 +7,13 @@ package playback
 // Status is a backend-agnostic snapshot of the player, polled by the transport
 // bar. It mirrors the fields pwplay reports.
 type Status struct {
-	Playing       bool
-	Paused        bool
-	Stopped       bool
+	Playing bool
+	Paused  bool
+	Stopped bool
+	// Buffering reports playback is running but the ring holds too little audio
+	// to play smoothly — a track still streaming in or an underrun. The UI shows
+	// a loading state instead of "playing" while it is true.
+	Buffering     bool
 	CurrentTrack  int      // index into Playlist, -1 when nothing is loaded
 	CurrentFile   string   // backend's identifier for the current track
 	Playlist      []string // ordered queue entries (URLs for the remote backend)

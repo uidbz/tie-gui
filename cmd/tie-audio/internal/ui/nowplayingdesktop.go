@@ -44,7 +44,11 @@ func (v *desktopNowPlaying) Object() fyne.CanvasObject { return v.object }
 
 func (v *desktopNowPlaying) apply(st transportState) {
 	v.title.SetText(st.title)
-	v.subtitle.SetText(st.subtitle)
+	sub := st.subtitle
+	if st.buffering {
+		sub = loadingText
+	}
+	v.subtitle.SetText(sub)
 }
 
 func (v *desktopNowPlaying) setCover(img image.Image) { v.cover.set(img) }

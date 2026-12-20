@@ -123,8 +123,15 @@ func (b *regularBar) Object() fyne.CanvasObject { return b.object }
 func (b *regularBar) apply(st transportState) {
 	applyPlayIcon(b.play, st.playing)
 	label := st.title
-	if st.subtitle != "" {
-		label += " — " + st.subtitle
+	sub := st.subtitle
+	if st.buffering {
+		sub = loadingText
+	}
+	if sub != "" {
+		if label != "" {
+			label += " — "
+		}
+		label += sub
 	}
 	b.now.SetText(label)
 	applySeek(b.seek, b.pos, b.dur, st)
@@ -248,7 +255,12 @@ func (b *miniBar) apply(st transportState) {
 	line := ""
 	if st.hasTrack {
 		line = st.title
-		if st.artist != "" {
+		if st.buffering {
+			if line != "" {
+				line += " · "
+			}
+			line += loadingText
+		} else if st.artist != "" {
 			line += " · " + st.artist
 		}
 	}
