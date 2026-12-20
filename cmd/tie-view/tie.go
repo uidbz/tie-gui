@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -174,6 +175,13 @@ func (t *tieReader) IsVideo() bool { return t.isVideo }
 // StreamURL implements gallery.VideoStreamer. It returns the direct HTTP URL
 // for this entry so libmpv can stream without downloading the blob first.
 // The tie filehost URL scheme is: baseURL + "/" + contentHash.
+//
+// A filehost that requires credentials gets them in the URL's userinfo:
+// libmpv's ffmpeg demuxer parses userinfo and sends HTTP Basic Auth, and that
+// is the only channel a bare stream URL has. A filehost running
+// AnonymousAccess = "none" answers 401 otherwise, and openTieVideo only falls
+// back to downloading the blob when the URL is *empty* — a 401 URL is non-empty,
+// so without this the video window opens and never plays.
 func (t *tieReader) StreamURL() string {
 	if t.blobs != nil {
 		// Offline: libmpv can play the pinned blob straight from disk when
@@ -189,7 +197,23 @@ func (t *tieReader) StreamURL() string {
 	if t.host.URL == "" {
 		return ""
 	}
-	return t.host.URL + "/" + t.hash
+	return streamBase(t.host) + "/" + t.hash
+}
+
+// streamBase returns h.URL with the filehost's credentials folded into the
+// userinfo, or h.URL unchanged when it has none, already carries userinfo, or
+// does not parse. url.UserPassword escapes the password, so a generated one
+// containing ':' or '@' survives the round trip.
+func streamBase(h client.FileHost) string {
+	if h.Username == "" {
+		return h.URL
+	}
+	u, err := url.Parse(h.URL)
+	if err != nil || u.User != nil {
+		return h.URL
+	}
+	u.User = url.UserPassword(h.Username, h.Password)
+	return u.String()
 }
 
 func (t *tieReader) Path() string {
