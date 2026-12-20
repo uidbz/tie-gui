@@ -119,9 +119,9 @@ func TestGroupedTableHeadersAreInert(t *testing.T) {
 	backend := q.sess().Backend.(*scriptBackend)
 	q.playDisplayRow(0) // header: must not play
 	q.playDisplayRow(4) // b1: plays playlist index 2
-	waitForCond(t, "goto for the double-tapped track", func() bool { return backend.gotoCount() == 1 })
-	if backend.gotos[0] != 2 {
-		t.Errorf("goto = %d, want 2 (header ignored, track played)", backend.gotos[0])
+	waitForCond(t, "jump for the double-tapped track", func() bool { return backend.jumpCount() == 1 })
+	if backend.jumps[0] != 2 {
+		t.Errorf("jump = %d, want 2 (header ignored, track played)", backend.jumps[0])
 	}
 }
 
@@ -211,9 +211,9 @@ func TestGroupedTableDoubleTapLastRow(t *testing.T) {
 	backend := q.sess().Backend.(*scriptBackend)
 	last := len(q.table.rows) - 1 // b2, playlist index 3
 	q.table.table.OnRowDoubleTapped(last)
-	waitForCond(t, "goto for the last display row", func() bool { return backend.gotoCount() == 1 })
-	if backend.gotos[0] != 3 {
-		t.Errorf("goto = %d, want 3", backend.gotos[0])
+	waitForCond(t, "jump for the last display row", func() bool { return backend.jumpCount() == 1 })
+	if backend.jumps[0] != 3 {
+		t.Errorf("jump = %d, want 3", backend.jumps[0])
 	}
 }
 

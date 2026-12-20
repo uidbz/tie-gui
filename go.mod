@@ -17,7 +17,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/uidbz/conf v1.2.0
 	github.com/uidbz/fynerisor v0.21.0
-	github.com/uidbz/tie v0.13.1-0.20261220230453-6a15a7e6e057
+	github.com/uidbz/tie v0.13.1-0.20261220232809-51b6bcd2ad4e
 )
 
 require (

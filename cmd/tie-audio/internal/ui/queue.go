@@ -811,7 +811,7 @@ func (q *queuePage) playDisplayRow(displayRow int) {
 }
 
 // playRow jumps playback to the double-tapped queue position and makes sure
-// playback actually starts: pwplay's Goto loads the target track even while
+// playback actually starts: pwplay's Jump loads the target track even while
 // paused or stopped, but it only clears the stopped flag — a paused player
 // stays paused. A double-click means "play this track", so once the jump has
 // landed (bounded wait for the decoder loop to apply it) a Play is issued if
@@ -821,7 +821,7 @@ func (q *queuePage) playRow(row int) {
 		return
 	}
 	go func() {
-		if err := q.be().Goto(row); err != nil {
+		if err := q.be().Jump(row); err != nil {
 			fyne.Do(func() { dialog.ShowError(err, q.win) })
 			return
 		}

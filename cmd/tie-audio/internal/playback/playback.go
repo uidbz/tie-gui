@@ -41,8 +41,8 @@ type PlaybackBackend interface {
 	Stop() error
 	Next() error
 	Previous() error
-	// Goto jumps to and plays the queue item at index.
-	Goto(index int) error
+	// Jump plays the queue item at index.
+	Jump(index int) error
 
 	// Seek moves to an absolute position in seconds within the current track.
 	Seek(sec float64) error

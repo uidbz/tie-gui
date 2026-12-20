@@ -137,7 +137,7 @@ func NewSessionWith(cfg config.AppConfig, mgr *offline.Manager) *Session {
 		backend = config.DefaultBackend()
 	}
 	if backend == config.BackendLocal {
-		if lb, err := playback.NewLocal(config.PlayLogPath()); err == nil {
+		if lb, err := playback.NewLocal(config.PlayLogPath(), newSessionPlaybackCache(s)); err == nil {
 			s.Backend = playback.Serialized(lb)
 		} else {
 			s.BackendErr = err

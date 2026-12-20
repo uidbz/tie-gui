@@ -234,7 +234,7 @@ func (r *audioRemote) Pause() error                 { return r.c.Pause() }
 func (r *audioRemote) Stop() error                  { return r.c.Stop() }
 func (r *audioRemote) Next() error                  { return r.c.Next() }
 func (r *audioRemote) Previous() error              { return r.c.Previous() }
-func (r *audioRemote) Goto(index int) error         { return r.c.Goto(index) }
+func (r *audioRemote) Jump(index int) error         { return r.c.Jump(index) }
 func (r *audioRemote) Seek(sec float64) error       { return r.c.Seek(sec) }
 func (r *audioRemote) SeekRelative(s float64) error { return r.c.SeekRelative(s) }
 func (r *audioRemote) SetVolume(v float64) error    { return r.c.SetVolume(v) }

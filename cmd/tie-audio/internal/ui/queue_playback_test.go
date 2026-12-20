@@ -12,22 +12,22 @@ import (
 )
 
 // scriptBackend is a playback fake whose Status reflects a scripted state and
-// whose control calls mutate it the way pwplay does: Goto loads the track
+// whose control calls mutate it the way pwplay does: Jump loads the track
 // (currentTrack follows) but leaves a paused state paused; Play resumes.
 type scriptBackend struct {
 	fakeBackend
 
 	mu     sync.Mutex
 	status playback.Status
-	gotos  []int
+	jumps  []int
 	plays  int
 }
 
-func (b *scriptBackend) Goto(i int) error {
+func (b *scriptBackend) Jump(i int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.gotos = append(b.gotos, i)
-	// pwplay's Goto loads the track and clears stopped, but not paused.
+	b.jumps = append(b.jumps, i)
+	// pwplay's Jump loads the track and clears stopped, but not paused.
 	b.status.CurrentTrack = i
 	b.status.Stopped = false
 	if !b.status.Paused {
@@ -58,10 +58,10 @@ func (b *scriptBackend) playCount() int {
 	return b.plays
 }
 
-func (b *scriptBackend) gotoCount() int {
+func (b *scriptBackend) jumpCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.gotos)
+	return len(b.jumps)
 }
 
 func newTestQueuePage(backend playback.PlaybackBackend) *queuePage {
@@ -72,7 +72,7 @@ func newTestQueuePage(backend playback.PlaybackBackend) *queuePage {
 }
 
 // A double-tap on a queue row while the player is paused must resume playback:
-// pwplay's Goto loads the track but does not clear the paused flag, so the
+// pwplay's Jump loads the track but does not clear the paused flag, so the
 // queue page issues a Play once the jump has landed.
 func TestQueuePlayRowResumesFromPause(t *testing.T) {
 	newTestApp(t)

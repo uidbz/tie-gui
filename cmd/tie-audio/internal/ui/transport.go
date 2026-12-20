@@ -659,7 +659,7 @@ func (p *player) enforceCueSegment(s playback.Status, now trackInfo) {
 	repeat := p.repeatAll
 	p.mu.Unlock()
 	if repeat {
-		go func() { _ = p.be().Goto(0) }()
+		go func() { _ = p.be().Jump(0) }()
 	} else {
 		go func() { _ = p.be().Stop() }()
 	}

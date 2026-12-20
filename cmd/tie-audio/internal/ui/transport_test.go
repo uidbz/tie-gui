@@ -24,7 +24,7 @@ type fakeBackend struct {
 	volumes []float64
 	nexts   int
 	stops   int
-	gotos   []int
+	jumps   []int
 	status  playback.Status
 }
 
@@ -53,9 +53,9 @@ func (f *fakeBackend) Next() error {
 	return nil
 }
 
-func (f *fakeBackend) Goto(i int) error {
+func (f *fakeBackend) Jump(i int) error {
 	f.mu.Lock()
-	f.gotos = append(f.gotos, i)
+	f.jumps = append(f.jumps, i)
 	f.mu.Unlock()
 	return nil
 }
@@ -353,7 +353,7 @@ func TestPlayerEnforceCueLastSegment(t *testing.T) {
 	waitForCond(t, "repeat restarts the queue", func() bool {
 		backend.mu.Lock()
 		defer backend.mu.Unlock()
-		return len(backend.gotos) == 1 && backend.gotos[0] == 0
+		return len(backend.jumps) == 1 && backend.jumps[0] == 0
 	})
 }
 

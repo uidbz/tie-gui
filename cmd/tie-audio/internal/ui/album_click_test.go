@@ -50,21 +50,21 @@ func TestAlbumTrackClickAppendsReleaseAndPlaysClicked(t *testing.T) {
 		t.Fatal("playAlbumTrack returned false")
 	}
 	waitForCond(t, "queue append and jump", func() bool {
-		return len(q.playlist) == 3 && backend.gotoCount() == 1
+		return len(q.playlist) == 3 && backend.jumpCount() == 1
 	})
-	if backend.gotos[0] != 1 {
-		t.Errorf("goto = %d, want 1 (clicked track)", backend.gotos[0])
+	if backend.jumps[0] != 1 {
+		t.Errorf("jump = %d, want 1 (clicked track)", backend.jumps[0])
 	}
 
 	// Clicking again must reuse the existing contiguous run, not duplicate it.
 	if !b.playAlbumTrack(tracks, tracks[2]) {
 		t.Fatal("second playAlbumTrack returned false")
 	}
-	waitForCond(t, "second jump", func() bool { return backend.gotoCount() == 2 })
+	waitForCond(t, "second jump", func() bool { return backend.jumpCount() == 2 })
 	if len(q.playlist) != 3 {
 		t.Errorf("queue = %v, want the existing three entries (no duplicate album)", q.playlist)
 	}
-	if backend.gotos[1] != 2 {
-		t.Errorf("second goto = %d, want 2", backend.gotos[1])
+	if backend.jumps[1] != 2 {
+		t.Errorf("second jump = %d, want 2", backend.jumps[1])
 	}
 }

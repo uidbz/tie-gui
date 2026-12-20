@@ -37,7 +37,7 @@ type fakePwplay struct {
 	add           chan string
 	remove        chan int
 	clear         chan struct{}
-	gotoCh        chan int
+	jumpCh        chan int
 	supportsClear bool // older servers lack /clear
 }
 
@@ -53,7 +53,7 @@ func newFakePwplayWithClear(supports bool) *fakePwplay {
 		add:           make(chan string, 64),
 		remove:        make(chan int, 64),
 		clear:         make(chan struct{}, 64),
-		gotoCh:        make(chan int, 64),
+		jumpCh:        make(chan int, 64),
 	}
 	go f.loop()
 	return f
@@ -98,7 +98,7 @@ func (f *fakePwplay) loop() {
 			f.playing = false
 			f.stopped = true
 			f.mu.Unlock()
-		case g := <-f.gotoCh:
+		case g := <-f.jumpCh:
 			f.mu.Lock()
 			if g >= 0 && g < len(f.playlist) {
 				f.current = g
@@ -180,13 +180,13 @@ func (f *fakePwplay) handler() http.Handler {
 			json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})
 		})
 	}
-	mux.HandleFunc("/goto", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/jump", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Index int `json:"index"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
-		f.gotoCh <- req.Index
-		json.NewEncoder(w).Encode(map[string]string{"status": "goto"})
+		f.jumpCh <- req.Index
+		json.NewEncoder(w).Encode(map[string]string{"status": "jump"})
 	})
 	mux.HandleFunc("/play", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

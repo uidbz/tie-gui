@@ -106,10 +106,10 @@ func (s *serialized) Previous() error {
 	return s.b.Previous()
 }
 
-func (s *serialized) Goto(index int) error {
+func (s *serialized) Jump(index int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.b.Goto(index)
+	return s.b.Jump(index)
 }
 
 func (s *serialized) Seek(sec float64) error {
