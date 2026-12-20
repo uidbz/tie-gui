@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net/url"
 	"path"
 	"slices"
 	"sort"
@@ -198,12 +199,36 @@ func (s *Session) FlushWriteback() {
 // StreamURL is the direct filehost URL for a queue key (baseURL/hash, plus a
 // cue fragment for a single-image rip), the value handed to pwplay's
 // AddTracks. Returns "" when no host is configured.
+//
+// A filehost that requires credentials gets them folded into the URL's
+// userinfo. pwplay fetches with a bare http.Get, and Go's http client applies
+// URL userinfo as HTTP Basic Auth, so that is the only channel a plain fetch
+// has; a filehost with AnonymousAccess = "none" answers 401 to anything else.
+// The tie client's own requests do not need it — they carry the same
+// credentials through client.HTTPClientFor — and the config keeps Username and
+// Password as separate fields, so nothing here changes what is stored.
 func (s *Session) StreamURL(key string) string {
 	h := s.Host()
 	if h.URL == "" {
 		return ""
 	}
-	return h.URL + "/" + key
+	return streamBase(h) + "/" + key
+}
+
+// streamBase returns h.URL with the filehost's credentials in the userinfo, or
+// h.URL unchanged when it has none, already carries userinfo, or does not
+// parse. url.UserPassword escapes the password, so a generated one containing
+// ':' or '@' survives the round trip.
+func streamBase(h client.FileHost) string {
+	if h.Username == "" {
+		return h.URL
+	}
+	u, err := url.Parse(h.URL)
+	if err != nil || u.User != nil {
+		return h.URL
+	}
+	u.User = url.UserPassword(h.Username, h.Password)
+	return u.String()
 }
 
 // StreamURLForTrack is the queue-entry builder: online it is StreamURL of the
