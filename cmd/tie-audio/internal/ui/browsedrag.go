@@ -38,34 +38,55 @@ func albumForTile(t *gallery.Tile) (data.Album, bool) {
 
 // startAlbumDrag records the picked-up album so the drop knows what to enqueue.
 // The ghost itself is created on the first move (which carries a position).
+// A non-album tile leaves dragActive false, so the move/end hooks ignore it
+// instead of showing a stale cue or inserting an empty album.
 func (b *browsePage) startAlbumDrag(t *gallery.Tile) {
 	a, ok := albumForTile(t)
 	if !ok {
+		b.dragActive = false
+		b.dragAlbum = data.Album{}
 		return
 	}
+	b.dragActive = true
 	b.dragAlbum = a
+	b.queueBoundsDone = false
 }
 
 // moveAlbumDrag shows/moves a floating label under the cursor naming the album
 // being dragged, so the reorder gesture has a visible drag cue. Over the
 // playlist pane the label gains a "→ Playlist" hint and an insertion line marks
 // where the album will land, matching the intra-playlist reorder feedback.
+//
+// Only the first move creates and shows the PopUp; later moves just Move it,
+// and the label text is set only when the over-playlist hint changes. Showing
+// the popup (which refreshes its text/layout) and re-walking the widget tree on
+// every pointer event made dragging stutter badly.
 func (b *browsePage) moveAlbumDrag(t *gallery.Tile, pos fyne.Position) {
+	if !b.dragActive {
+		return
+	}
 	text := b.dragAlbum.Display()
 	if b.overQueue(pos) {
 		text += "  →  Playlist"
-		b.queue.dropLineAt(pos)
-	} else {
+		if b.queue != nil {
+			b.queue.dropLineAt(pos)
+		}
+	} else if b.queue != nil {
 		b.queue.clearDropLine()
 	}
+	target := pos.AddXY(12, 8)
 	if b.dragGhost == nil {
 		lbl := widget.NewLabel(text)
 		lbl.TextStyle = fyne.TextStyle{Bold: true}
 		b.dragGhost = widget.NewPopUp(lbl, b.win.Canvas())
-	} else if lbl, ok := b.dragGhost.Content.(*widget.Label); ok {
-		lbl.SetText(text)
+		b.dragGhost.ShowAtPosition(target)
+		return
 	}
-	b.dragGhost.ShowAtPosition(pos.AddXY(12, 8))
+	if lbl, ok := b.dragGhost.Content.(*widget.Label); ok && lbl.Text != text {
+		lbl.SetText(text)
+		b.dragGhost.Refresh()
+	}
+	b.dragGhost.Move(target)
 }
 
 // endAlbumDrag dismisses the cue and insertion line and, when the drop landed on
@@ -75,20 +96,31 @@ func (b *browsePage) endAlbumDrag(t *gallery.Tile, pos fyne.Position) {
 		b.dragGhost.Hide()
 		b.dragGhost = nil
 	}
-	b.queue.clearDropLine()
-	if b.overQueue(pos) {
+	if b.queue != nil {
+		b.queue.clearDropLine()
+	}
+	if b.dragActive && b.queue != nil && b.overQueue(pos) {
 		b.albumInsertAt(b.dragAlbum, b.queue.gapAt(pos))
 	}
 	b.dragAlbum = data.Album{}
+	b.dragActive = false
+	b.queueBoundsDone = false
 }
 
 // overQueue reports whether an absolute position falls within the playlist pane.
+// The pane's absolute rect is resolved once per drag (and cached in
+// queueOrigin/queueSize): resolving it per pointer event walked the entire
+// gallery widget tree, including creating renderers for off-screen tiles.
 func (b *browsePage) overQueue(pos fyne.Position) bool {
 	if b.queuePanel == nil {
 		return false
 	}
-	origin := fyne.CurrentApp().Driver().AbsolutePositionForObject(b.queuePanel)
-	size := b.queuePanel.Size()
+	if !b.queueBoundsDone {
+		b.queueOrigin = fyne.CurrentApp().Driver().AbsolutePositionForObject(b.queuePanel)
+		b.queueSize = b.queuePanel.Size()
+		b.queueBoundsDone = true
+	}
+	origin, size := b.queueOrigin, b.queueSize
 	return pos.X >= origin.X && pos.X <= origin.X+size.Width &&
 		pos.Y >= origin.Y && pos.Y <= origin.Y+size.Height
 }

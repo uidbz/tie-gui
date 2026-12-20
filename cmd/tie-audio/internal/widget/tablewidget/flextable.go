@@ -676,17 +676,20 @@ func (t *FlexTable) ShowInsertionLineAt(absPos fyne.Position) int {
 	localY := absPos.Y - fyne.CurrentApp().Driver().AbsolutePositionForObject(t).Y
 	gap, lineY := t.table.RowInsertGapAt(localY)
 	if t.dropLine != nil {
-		t.dropLine.Move(fyne.NewPos(0, lineY-1))
+		wasVisible := t.dropLine.Visible()
 		t.dropLine.Resize(fyne.NewSize(t.Size().Width, 3))
 		t.dropLine.Show()
-		canvas.Refresh(t.dropLine)
+		t.dropLine.Move(fyne.NewPos(0, lineY-1))
+		if !wasVisible {
+			canvas.Refresh(t.dropLine)
+		}
 	}
 	return gap
 }
 
 // HideInsertionLine hides the drop-indicator line after an external drag.
 func (t *FlexTable) HideInsertionLine() {
-	if t.dropLine != nil {
+	if t.dropLine != nil && t.dropLine.Visible() {
 		t.dropLine.Hide()
 		canvas.Refresh(t.dropLine)
 	}

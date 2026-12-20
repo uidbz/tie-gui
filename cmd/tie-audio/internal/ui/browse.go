@@ -169,8 +169,15 @@ type browsePage struct {
 	showPlaylist func()
 	// dragAlbum / dragGhost track an in-flight cover→queue drag: the album picked
 	// up and the floating label shown under the cursor as the drag cue.
-	dragAlbum data.Album
-	dragGhost *widget.PopUp
+	// dragActive marks that a valid album tile started the drag; queueBounds
+	// caches the pane's absolute rect for the gesture so pointer moves do not
+	// re-walk the whole widget tree to locate queuePanel on every event.
+	dragAlbum       data.Album
+	dragGhost       *widget.PopUp
+	dragActive      bool
+	queueOrigin     fyne.Position
+	queueSize       fyne.Size
+	queueBoundsDone bool
 
 	// allTags is the full tag list and starred the tie favorites from the
 	// most recent fetch, kept current by star toggles. All reads and writes

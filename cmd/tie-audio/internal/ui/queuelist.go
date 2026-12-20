@@ -461,14 +461,19 @@ func (h *queueDragHandle) Dragged(e *fyne.DragEvent) {
 	h.target = target
 
 	label := fmt.Sprintf("%s → %d", row.title, target+1)
+	targetPos := e.AbsolutePosition.AddXY(-120, 8)
 	if h.ghost == nil {
 		lbl := widget.NewLabel(label)
 		lbl.TextStyle = fyne.TextStyle{Bold: true}
 		h.ghost = widget.NewPopUp(lbl, page.win.Canvas())
-	} else if lbl, ok := h.ghost.Content.(*widget.Label); ok {
-		lbl.SetText(label)
+		h.ghost.ShowAtPosition(targetPos)
+		return
 	}
-	h.ghost.ShowAtPosition(e.AbsolutePosition.AddXY(-120, 8))
+	if lbl, ok := h.ghost.Content.(*widget.Label); ok && lbl.Text != label {
+		lbl.SetText(label)
+		h.ghost.Refresh()
+	}
+	h.ghost.Move(targetPos)
 }
 
 func (h *queueDragHandle) DragEnd() {

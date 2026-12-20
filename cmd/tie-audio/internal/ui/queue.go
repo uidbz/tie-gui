@@ -678,6 +678,7 @@ func (q *queuePage) onDragMove(pos fyne.Position) {
 	if q.editLocked {
 		return
 	}
+	target := pos.AddXY(12, 8)
 	if q.dragGhost == nil {
 		text := q.trackLabel(q.playlistIndexForRow(q.dragFrom))
 		if len(q.dragRows) > 1 {
@@ -686,8 +687,10 @@ func (q *queuePage) onDragMove(pos fyne.Position) {
 		lbl := widget.NewLabel(text)
 		lbl.TextStyle = fyne.TextStyle{Bold: true}
 		q.dragGhost = widget.NewPopUp(lbl, q.win.Canvas())
+		q.dragGhost.ShowAtPosition(target)
+		return
 	}
-	q.dragGhost.ShowAtPosition(pos.AddXY(12, 8))
+	q.dragGhost.Move(target)
 }
 
 // clearDragGhost dismisses the floating drag label if present.
