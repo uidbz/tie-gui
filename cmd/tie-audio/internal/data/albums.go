@@ -235,6 +235,14 @@ func streamBase(h client.FileHost) string {
 // track's key; offline it is a path into the pinned mirror's play/ directory
 // (see localStreamURL). Callers that hold the Track should prefer this.
 func (s *Session) StreamURLForTrack(t Track) string {
+	// Warm the media-type cache. The on-device playback cache resolves a
+	// track's format from its URL alone (newSessionPlaybackCache), and would
+	// otherwise query the triplestore for it mid-playback — on the decoder
+	// thread, while the player lock is held. The Track in hand already carries
+	// the media type from the listing query, so store it now.
+	if t.MediaType != "" {
+		s.mediaTypes.Store(t.Hash, t.MediaType)
+	}
 	if !s.OfflineMode() {
 		return s.StreamURL(t.Key())
 	}
