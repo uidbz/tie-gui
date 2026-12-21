@@ -820,7 +820,15 @@ func (q *queuePage) playRow(row int) {
 	if row < 0 || row >= len(q.playlist) {
 		return
 	}
+	// Optimistic: highlight the tapped row at once. The decoder loop may be
+	// mid-load on another track, so the backend jump lands later; the pending
+	// guard keeps status polls from reverting the highlight until
+	// endQueueMutation reconciles once the jump has been applied.
+	q.pending++
+	q.current = row
+	q.refreshCurrent()
 	go func() {
+		defer q.endQueueMutation()
 		if err := q.be().Jump(row); err != nil {
 			fyne.Do(func() { dialog.ShowError(err, q.win) })
 			return

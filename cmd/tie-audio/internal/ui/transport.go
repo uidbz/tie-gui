@@ -138,6 +138,15 @@ type player struct {
 	// UI goroutine, both under mu since Start's goroutine reads it.
 	views []transportView
 
+	// lastState is the most recent transportState rendered to the views, and
+	// hasState says whether it is valid. The control handlers copy it, adjust
+	// the field their press changes (e.g. playing), and re-render at once, so a
+	// control reacts immediately instead of waiting for the next poll to
+	// confirm. Touched only on the UI goroutine (set in apply, read in the
+	// handlers), so it needs no lock of its own.
+	lastState transportState
+	hasState  bool
+
 	// covers resolves album art for the current track. The following three
 	// fields are touched only on the UI goroutine (from apply), so they need
 	// no lock: coverURL is the queue URL whose art is on screen and coverGen
@@ -358,12 +367,24 @@ func (p *player) Playing() bool {
 	return p.playing
 }
 
-// togglePlay pauses when playing, otherwise resumes.
+// togglePlay pauses when playing, otherwise resumes. The button flips at once
+// (an optimistic re-render of the last state with the new play flag); the next
+// poll confirms it and corrects the rare case where the backend disagrees.
 func (p *player) togglePlay() {
-	if p.Playing() {
-		p.do(p.be().Pause)
-	} else {
+	p.mu.Lock()
+	newPlaying := !p.playing
+	p.playing = newPlaying
+	last, has := p.lastState, p.hasState
+	p.mu.Unlock()
+	if has {
+		st := last
+		st.playing = newPlaying
+		p.renderTo(st)
+	}
+	if newPlaying {
 		p.do(p.be().Play)
+	} else {
+		p.do(p.be().Pause)
 	}
 }
 
@@ -475,6 +496,22 @@ func (p *player) Stop() {
 	p.stopOnce.Do(func() { close(p.stopCh) })
 }
 
+// renderTo pushes st into every view, guarding the sliders (applying) so a
+// programmatic SetValue does not echo back as a user seek/volume. apply() calls
+// it with the polled state; the control handlers call it with an optimistically
+// adjusted copy of the last state so a press renders at once.
+func (p *player) renderTo(st transportState) {
+	p.mu.Lock()
+	p.applying = true
+	p.mu.Unlock()
+	for _, v := range p.views {
+		v.apply(st)
+	}
+	p.mu.Lock()
+	p.applying = false
+	p.mu.Unlock()
+}
+
 // apply renders a status snapshot into every view. It runs on the UI goroutine.
 func (p *player) apply(s playback.Status) {
 	p.mu.Lock()
@@ -496,7 +533,6 @@ func (p *player) apply(s playback.Status) {
 	}
 	pendSeek := p.pendSeek
 	listener := p.listener
-	views := p.views
 	var missing []string
 	if p.resolver != nil {
 		for _, u := range s.Playlist {
@@ -567,20 +603,11 @@ func (p *player) apply(s playback.Status) {
 
 	p.enforceCueSegment(s, now)
 
-	// Mark programmatic slider updates so the sliders' OnChangeEnded handlers
-	// don't echo a Seek/SetVolume back to the server. Set outside p.mu because
-	// SetValue invokes those handlers synchronously and they take p.mu.
-	p.mu.Lock()
-	p.applying = true
-	p.mu.Unlock()
-
-	for _, v := range views {
-		v.apply(st)
-	}
-
-	p.mu.Lock()
-	p.applying = false
-	p.mu.Unlock()
+	// Cache the rendered state so a control press can re-render optimistically,
+	// then push it to the views.
+	p.lastState = st
+	p.hasState = true
+	p.renderTo(st)
 
 	p.syncCover(now)
 	p.maybeRepeat(s)
