@@ -2,7 +2,6 @@ package tiestyle
 
 import (
 	"image/color"
-	"os"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/theme"
@@ -19,7 +18,15 @@ import (
 // background rather than the terminal library's VGA defaults (its basic blue
 // on the dark background is near-invisible).
 func TerminalColors() (basic, bright []color.Color) {
-	return resolveTerminalPalette(resolveVariant(normMode(os.Getenv("TIE_THEME"))))
+	mode := envMode()
+	if mode == "" {
+		if app := fyne.CurrentApp(); app != nil {
+			if th, ok := app.Settings().Theme().(*Theme); ok {
+				mode = normMode(th.mode)
+			}
+		}
+	}
+	return resolveTerminalPalette(resolveVariant(mode))
 }
 
 // resolveVariant picks the theme variant for non-widget callers: the forced

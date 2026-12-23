@@ -39,6 +39,23 @@ func TestSaveUsesFilesDir(t *testing.T) {
 	}
 }
 
+// The forced theme preference round-trips through Save and Load.
+func TestThemeRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FILESDIR", dir)
+	t.Cleanup(func() { savePath = "" })
+
+	cfg := Default()
+	cfg.Theme = ThemeDark
+	if err := Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, _ := Load()
+	if loaded.Theme != ThemeDark {
+		t.Fatalf("loaded Theme = %q, want %q", loaded.Theme, ThemeDark)
+	}
+}
+
 // The [Hotkeys] table merges over the defaults per action: unmentioned
 // actions keep their default binding, an explicit empty list unbinds, and a
 // custom key list replaces the default.

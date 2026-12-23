@@ -164,27 +164,59 @@ type Theme struct {
 	mode string
 }
 
+// Theme modes accepted by NewForMode / ApplyMode. The empty mode follows the
+// operating system's light/dark setting.
+const (
+	ModeSystem = ""
+	ModeLight  = "light"
+	ModeDark   = "dark"
+)
+
+func envMode() string { return normMode(os.Getenv("TIE_THEME")) }
+
 // New returns the tie theme. TIE_THEME=light|dark forces a variant; otherwise
 // the system light/dark setting is followed.
 func New() *Theme {
-	return &Theme{base: theme.DefaultTheme(), mode: normMode(os.Getenv("TIE_THEME"))}
+	return &Theme{base: theme.DefaultTheme(), mode: envMode()}
 }
 
-// Apply installs the tie theme on app. Re-applying replaces the theme rather
-// than wrapping it, so repeated calls do not compound.
+// NewForMode returns the tie theme with an explicit forced variant ("light",
+// "dark", or "" to follow the system). TIE_THEME still wins when set, so
+// development builds and screenshot runs can override the app setting.
+func NewForMode(mode string) *Theme {
+	if env := envMode(); env != "" {
+		mode = env
+	}
+	return &Theme{base: theme.DefaultTheme(), mode: normMode(mode)}
+}
+
+// Apply installs the tie theme on app using the TIE_THEME environment override
+// (or the system variant). Re-applying replaces the theme rather than wrapping
+// it, so repeated calls do not compound.
 func Apply(app fyne.App) {
+	ApplyMode(app, ModeSystem)
+}
+
+// ApplyMode installs the tie theme on app with a forced light/dark mode ("" or
+// "system" follows the system setting). It can be called at runtime to switch
+// themes immediately: Fyne refreshes every widget in the window tree.
+func ApplyMode(app fyne.App, mode string) {
 	if app == nil {
 		return
 	}
-	app.Settings().SetTheme(New())
+	app.Settings().SetTheme(NewForMode(mode))
 }
 
 func normMode(mode string) string {
 	switch mode {
-	case "light", "dark":
-		return mode
+	case "light":
+		return ModeLight
+	case "dark":
+		return ModeDark
+	case "system", "":
+		return ModeSystem
 	}
-	return ""
+	return ModeSystem
 }
 
 func (t *Theme) variant(v fyne.ThemeVariant) fyne.ThemeVariant {

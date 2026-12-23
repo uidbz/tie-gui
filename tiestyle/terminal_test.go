@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 )
 
@@ -61,7 +62,10 @@ func TestTerminalPaletteContrast(t *testing.T) {
 }
 
 func TestTerminalColorsFollowsForcedMode(t *testing.T) {
-	t.Setenv("TIE_THEME", "light")
+	// An app-level forced mode (without TIE_THEME) follows the installed theme.
+	t.Setenv("TIE_THEME", "")
+	testApp := test.NewApp()
+	ApplyMode(testApp, ModeLight)
 	basic, _ := TerminalColors()
 	accent := color.NRGBA{R: 0x0f, G: 0x76, B: 0x6e, A: 0xff} // lightPalette accent
 	if basic[6] != color.Color(accent) {

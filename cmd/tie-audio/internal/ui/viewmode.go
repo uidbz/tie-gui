@@ -42,13 +42,18 @@ func (b *browsePage) decorateContent(o fyne.CanvasObject) fyne.CanvasObject {
 	tabs.setActive(b.sess().Cfg.BrowseView)
 	var head fyne.CanvasObject
 	if b.tagMode() {
-		// The explorer has its own tag search; the wall's album search bar
-		// would be a second, differently-scoped search directly above it.
+		// The explorer has its own tag search; the wall's combined search
+		// bar would be a second, differently-scoped search directly above it.
 		head = tabs.object
+		b.searchHead = nil
 	} else {
-		head = container.NewVBox(tabs.object, b.ensureSearchBar())
+		headBox := container.NewVBox(tabs.object, b.ensureSearchBar())
+		head = headBox
+		b.searchHead = headBox
 	}
-	return container.NewBorder(head, nil, nil, nil, o)
+	border := container.NewBorder(head, nil, nil, nil, o)
+	b.searchHost = border
+	return border
 }
 
 // setViewTabsEnabled turns the desktop view tabs on for browse content and off

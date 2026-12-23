@@ -45,7 +45,7 @@ func main() {
 	session := data.NewSession(cfg)
 
 	a := app.New()
-	tiestyle.Apply(a)
+	tiestyle.ApplyMode(a, cfg.Theme)
 	w := a.NewWindow("tie-audio")
 	root := ui.NewApp(w, session)
 	w.SetContent(root.Root())

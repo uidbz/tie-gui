@@ -24,6 +24,7 @@ import (
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/history"
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/playback"
 	"github.com/uidbz/tie-gui/offline"
+	"github.com/uidbz/tie-gui/tiestyle"
 )
 
 // shellWindow wraps the real window so every SetContent keeps the transport
@@ -662,6 +663,21 @@ func (a *App) SetLayoutPreference(pref string) {
 	// setCompact is a no-op when the resolved layout is unchanged (e.g. pinning
 	// the mode already in use), so the hint is refreshed here regardless.
 	a.refreshLayoutInfo()
+}
+
+// SetThemePreference forces the theme variant ("" follows the system) and
+// applies it immediately, persisting the choice for the next launch.
+func (a *App) SetThemePreference(mode string) {
+	switch mode {
+	case config.ThemeLight, config.ThemeDark:
+	default:
+		mode = config.ThemeSystem
+	}
+	a.session.Cfg.Theme = mode
+	if err := config.Save(a.session.Cfg); err != nil {
+		dialog.ShowError(err, a.win)
+	}
+	tiestyle.ApplyMode(fyne.CurrentApp(), mode)
 }
 
 // layoutWidth is the width the layout decision should use: the last width the

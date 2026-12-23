@@ -2,14 +2,12 @@
 package tagselection
 
 import (
-	"image/color"
 	"slices"
 	"sort"
 	"strings"
 
-	"fyne.io/fyne/v2/theme"
-
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/theme"
 
 	"github.com/uidbz/tie-gui/tagselection/trie"
 	"github.com/uidbz/tie-gui/tiestyle"
@@ -22,6 +20,7 @@ import (
 type SearchItem struct {
 	widget.BaseWidget
 	results     []string
+	background  *canvas.Rectangle
 	resultList  *fyne.Container
 	searchList  *AutoExpandingList
 	entry       *queryEntry
@@ -114,10 +113,11 @@ func NewSearchItem(ts *TagSelection) *SearchItem {
 		})
 	si.searchList.maxRows = 8
 
-	background := canvas.NewRectangle(theme.BackgroundColor())
+	background := canvas.NewRectangle(theme.Color(theme.ColorNameBackground))
 	background.CornerRadius = 5
-	background.StrokeColor = theme.InputBorderColor()
+	background.StrokeColor = theme.Color(theme.ColorNameInputBorder)
 	background.StrokeWidth = theme.Padding()
+	si.background = background
 	si.resultList = container.NewStack(background, container.NewPadded(si.searchList))
 	si.resultList.Hide()
 
@@ -269,6 +269,17 @@ func (si *SearchItem) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(si.content)
 }
 
+// Refresh re-resolves the dropdown surface colors against the current theme
+// so a live light/dark switch does not leave old-theme colors behind.
+func (si *SearchItem) Refresh() {
+	if si.background != nil {
+		si.background.FillColor = theme.Color(theme.ColorNameBackground)
+		si.background.StrokeColor = theme.Color(theme.ColorNameInputBorder)
+		si.background.Refresh()
+	}
+	si.BaseWidget.Refresh()
+}
+
 // starTap is a lightweight tappable ☆/★ label that does NOT implement
 // Focusable. Using widget.Button for the star caused it to steal keyboard
 // focus from the search entry on click, which fired onFocusLost → hide()
@@ -281,7 +292,7 @@ type starTap struct {
 
 func newStarTap(onTap func()) *starTap {
 	st := &starTap{onTap: onTap}
-	st.label = canvas.NewText("☆", theme.ForegroundColor())
+	st.label = canvas.NewText("☆", theme.Color(theme.ColorNameForeground))
 	st.label.TextSize = theme.TextSize()
 	st.ExtendBaseWidget(st)
 	return st
@@ -306,6 +317,12 @@ func (st *starTap) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(st.label)
 }
 
+func (st *starTap) Refresh() {
+	st.label.Color = theme.Color(theme.ColorNameForeground)
+	st.label.TextSize = theme.TextSize()
+	st.label.Refresh()
+}
+
 type TagItem struct {
 	widget.BaseWidget
 	label        *widget.Label
@@ -313,10 +330,10 @@ type TagItem struct {
 	includeCheck *widget.Check
 	starBtn      *starTap
 	content      fyne.CanvasObject
-	okColor      color.Color
 	data         *TagItemData
 	ts           *TagSelection
 	settingData  bool // true while SetData runs; suppresses OnSelectedChanged
+	highlighted  bool
 }
 
 type TagItemData struct {
@@ -332,8 +349,7 @@ func NewTagItemData(text string) *TagItemData {
 func NewTagItem(showInclude bool, showStar bool, ts *TagSelection) *TagItem {
 	ti := &TagItem{ts: ts}
 	ti.label = widget.NewLabel("")
-	ti.okColor = theme.Color(tiestyle.ColorOKWash)
-	ti.background = canvas.NewRectangle(ti.okColor)
+	ti.background = canvas.NewRectangle(theme.Color(tiestyle.ColorOKWash))
 	ti.background.CornerRadius = 5
 
 	var right fyne.CanvasObject
@@ -341,13 +357,10 @@ func NewTagItem(showInclude bool, showStar bool, ts *TagSelection) *TagItem {
 		ti.includeCheck = widget.NewCheck("", nil)
 		ti.includeCheck.SetChecked(true)
 		ti.includeCheck.OnChanged = func(b bool) {
-			ti.data.include = b
-			if b {
-				ti.background.FillColor = ti.okColor
-			} else {
-				ti.background.FillColor = theme.Color(tiestyle.ColorErrWash)
+			if ti.data != nil {
+				ti.data.include = b
 			}
-			ti.background.Refresh()
+			ti.updateBackground()
 			if !ti.settingData && ts.OnSelectedChanged != nil {
 				ts.OnSelectedChanged()
 			}
@@ -399,6 +412,28 @@ func (ti *TagItem) SetData(tid *TagItemData) {
 			ti.starBtn.SetText("☆")
 		}
 	}
+	ti.updateBackground()
+}
+
+func (ti *TagItem) updateBackground() {
+	switch {
+	case ti.highlighted:
+		ti.background.FillColor = theme.Color(theme.ColorNameSelection)
+	case ti.data != nil && !ti.data.include:
+		ti.background.FillColor = theme.Color(tiestyle.ColorErrWash)
+	default:
+		ti.background.FillColor = theme.Color(tiestyle.ColorOKWash)
+	}
+	ti.background.Refresh()
+}
+
+// Refresh re-resolves the item's wash and star colors for the current theme.
+func (ti *TagItem) Refresh() {
+	ti.updateBackground()
+	if ti.starBtn != nil {
+		ti.starBtn.Refresh()
+	}
+	ti.BaseWidget.Refresh()
 }
 
 func (ti *TagItem) SetText(text string) {
@@ -407,12 +442,8 @@ func (ti *TagItem) SetText(text string) {
 
 // SetHighlighted marks the item as the keyboard-focused row.
 func (ti *TagItem) SetHighlighted(on bool) {
-	if on {
-		ti.background.FillColor = theme.SelectionColor()
-	} else {
-		ti.background.FillColor = ti.okColor
-	}
-	ti.background.Refresh()
+	ti.highlighted = on
+	ti.updateBackground()
 }
 
 func (ti *TagItem) MinSize() fyne.Size {
@@ -452,11 +483,13 @@ type TagSelection struct {
 	// leaves it false so focus is released and window-level gallery hotkeys
 	// keep working after a tag is picked.
 	KeepSearchFocus bool
+	hideSearch      bool
 	starredSet      map[string]bool // tags whose star button shows ★
 	tags            *trie.Trie
 	selectedList    *AutoExpandingList
 	quickPickList   *AutoExpandingList
 	listLabel       *widget.Label
+	line            *canvas.Line
 	content         fyne.CanvasObject
 	search          *SearchItem
 	window          fyne.Window
@@ -506,9 +539,9 @@ func (ts *TagSelection) newChip(tid *TagItemData) fyne.CanvasObject {
 	return container.NewStack(bg, container.NewHBox(widget.NewLabel(text), remove))
 }
 
-// selectionChanged re-renders the chip row (chip mode) after the selected
-// list changed and reports the possible MinSize change.
-func (ts *TagSelection) selectionChanged() {
+// rebuildChips re-renders the chip row from the selected list without
+// re-running the enclosing layout (also used by Refresh after a theme switch).
+func (ts *TagSelection) rebuildChips() {
 	if !ts.chipMode {
 		return
 	}
@@ -519,6 +552,15 @@ func (ts *TagSelection) selectionChanged() {
 	ts.chipBox.Objects = chips
 	ts.chipBox.Refresh()
 	ts.content.Refresh()
+}
+
+// selectionChanged re-renders the chip row (chip mode) after the selected
+// list changed and reports the possible MinSize change.
+func (ts *TagSelection) selectionChanged() {
+	if !ts.chipMode {
+		return
+	}
+	ts.rebuildChips()
 	ts.relayout()
 }
 
@@ -606,12 +648,47 @@ func NewTagSelection(window fyne.Window) *TagSelection {
 
 	ts.listLabel = widget.NewLabel("Favorites")
 	ts.listLabel.TextStyle.Bold = true
+	ts.line = canvas.NewLine(theme.Color(theme.ColorNameForeground))
 	ts.search = NewSearchItem(ts)
-	ts.content = container.NewVBox(ts.selectedList, canvas.NewLine(theme.ForegroundColor()), ts.listLabel, ts.quickPickList)
+	ts.content = container.NewVBox(ts.selectedList, ts.line, ts.listLabel, ts.quickPickList)
 
 	ts.ExtendBaseWidget(ts)
 
 	return ts
+}
+
+// SetSearchVisible hides or shows the built-in tag search entry. tie-audio
+// hides it because it provides a combined tag + library search bar outside
+// the list; other callers keep the default visible search box.
+func (ts *TagSelection) SetSearchVisible(visible bool) {
+	ts.hideSearch = !visible
+	if ts.search != nil {
+		if visible {
+			ts.search.Show()
+		} else {
+			ts.search.Hide()
+		}
+	}
+	ts.relayout()
+}
+
+// MatchingTags returns the known tags whose lowercased name starts with
+// query, preserving their original casing. It backs out-of-widget combo
+// search bars without duplicating the tag trie.
+func (ts *TagSelection) MatchingTags(query string) []string {
+	if ts.tags == nil {
+		return nil
+	}
+	keys := ts.tags.KeysWithPrefix(strings.ToLower(query))
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if orig, ok := ts.caseMap[k]; ok {
+			out = append(out, orig)
+		} else {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func (ts *TagSelection) SelectedTags() (included []string, excluded []string) {
@@ -627,6 +704,9 @@ func (ts *TagSelection) SelectedTags() (included []string, excluded []string) {
 }
 
 func (ts *TagSelection) MinSize() fyne.Size {
+	if ts.hideSearch {
+		return fyne.NewSize(200, ts.content.MinSize().Height)
+	}
 	searchHeight := ts.search.MinSize().Height
 	if ts.chipMode {
 		// The dropdown overlays the chip row, so the widget is as tall as
@@ -641,6 +721,19 @@ func (ts *TagSelection) MinSize() fyne.Size {
 }
 
 func (ts *TagSelection) Refresh() {
+	if ts.line != nil {
+		ts.line.StrokeColor = theme.Color(theme.ColorNameForeground)
+		ts.line.Refresh()
+	}
+	if ts.chipMode {
+		ts.rebuildChips()
+	}
+	if ts.search != nil {
+		ts.search.Refresh()
+	}
+	ts.selectedList.Refresh()
+	ts.quickPickList.Refresh()
+	ts.listLabel.Refresh()
 	ts.content.Refresh()
 }
 
@@ -864,7 +957,9 @@ func (ts *TagSelection) CreateRenderer() fyne.WidgetRenderer {
 		ts:      ts,
 		objects: []fyne.CanvasObject{ts.content, ts.search},
 	}
-
+	if ts.hideSearch {
+		ts.search.Hide()
+	}
 	return ren
 }
 
@@ -883,6 +978,11 @@ func (tsr *TagSelectionRenderer) MinSize() fyne.Size {
 }
 
 func (tsr *TagSelectionRenderer) Layout(s fyne.Size) {
+	if tsr.ts.hideSearch {
+		tsr.ts.content.Move(fyne.NewPos(0, 0))
+		tsr.ts.content.Resize(s)
+		return
+	}
 	searchHeight := tsr.ts.search.MinSize().Height
 	if tsr.ts.chipMode {
 		// Chips sit right below the entry; the search widget (rendered

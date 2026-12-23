@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -99,22 +98,30 @@ type browsePage struct {
 	importTieConfig   func()
 	onExplorerToggled func(bool)
 
-	// Free-text search state. searchEntry/searchStatus live in the desktop
-	// decorator; the compact layout reaches the same flow through the ☰ menu's
-	// "Search…" item and through sidebarSearch at the top of the tag drawer.
-	// searchPrevFeed is the feed to restore when the query is cleared.
-	searchEntry      *widget.Entry
-	sidebarSearch    *widget.Entry // library search in the tag drawer (compact)
+	// Combined search state. The combo search bar lives in the desktop wall
+	// header (desktopCombo) and at the top of the compact Tags drawer
+	// (sidebarCombo); whichever layout is active shows one bar that suggests
+	// matching tags and runs free-text library search. The legacy
+	// searchEntry/sidebarSearch fields point at the two combo entries so
+	// callers/tests can inspect the text. searchPrevFeed is the feed to
+	// restore when the query is cleared.
+	desktopCombo     *comboSearch
+	sidebarCombo     *comboSearch
+	searchEntry      *comboEntry
+	sidebarSearch    *comboEntry
 	sidebarSearchBox fyne.CanvasObject
 	searchScope      *widget.Check
 	searchStatus     *widget.Label
 	searchBox        *fyne.Container
+	searchHead       *fyne.Container // current desktop header VBox (tabs + search)
+	searchHost       *fyne.Container // outer decorated content Border
+	tagTabBox        *fyne.Container // compact sidebar Tags tab Border
 	searchQuery      string
 	searchPrevFeed   wallFeed
+	searchBaseAlbums []data.Album // wall snapshot the search started from (scope check)
 	// Extended search controls (all UI goroutine): mode/scope/fields tune the
 	// free-text search (see data.SearchOptions); searchKindSel applies the
-	// subject scope in the desktop row; searchCtx cancels a superseded fetch;
-	// searchTimer debounces search-as-you-type.
+	// subject scope in the desktop row; searchCtx cancels a superseded fetch.
 	searchMode      client.SearchMode // "" = profile default (ranked words)
 	searchKind      data.SearchScope
 	searchFields    []client.Relation // nil = full audio vocabulary
@@ -122,8 +129,6 @@ type browsePage struct {
 	searchModeSel   *widget.Select
 	searchFieldsBtn *widget.Button
 	searchCtx       context.CancelFunc
-	searchTimer     *time.Timer
-	searchEcho      bool // set around programmatic SetText to skip the OnChanged echo
 
 	// onFeedChanged, when set, is called after the wall switched feeds (the
 	// App re-highlights its nav bar: Home vs Albums).
@@ -525,6 +530,7 @@ func (b *browsePage) buildSidebar() fyne.CanvasObject {
 	ts := tagselection.NewTagSelection(b.win)
 	ts.ShowIncludeExclude = true
 	ts.ShowStars = true
+	ts.SetSearchVisible(false) // replaced by the combined search bar
 	b.ts = ts
 
 	ts.OnSelectedChanged = func() {
@@ -570,27 +576,16 @@ func (b *browsePage) buildSidebar() fyne.CanvasObject {
 
 	b.loadTags()
 
-	// Library search at the top of the Tags page: the compact nav bar's
-	// magnifier opens this drawer, and a free-text query should be reachable
-	// from there — not only from ☰ → Search… or the desktop header. Hidden in
-	// the regular layout, where the wall header already carries the search row.
-	b.sidebarSearch = widget.NewEntry()
-	b.sidebarSearch.SetPlaceHolder("Search albums, artists, tracks…")
-	submitSidebarSearch := func() {
-		q := strings.TrimSpace(b.sidebarSearch.Text)
-		if q == "" {
-			return
-		}
-		b.closeSidebar()
-		b.win.Canvas().Unfocus()
-		b.startSearch(q)
-	}
-	b.sidebarSearch.OnSubmitted = func(string) { submitSidebarSearch() }
-	searchBtn := widget.NewButtonWithIcon("", theme.SearchIcon(), submitSidebarSearch)
-	searchBtn.Importance = widget.HighImportance
+	// One combined search bar at the top of the Tags drawer: matching tags
+	// are suggested while typing and a library query runs on submit. Hidden
+	// in the regular layout, where the desktop wall header carries the same
+	// combined bar. The TagSelection's own search entry is hidden because
+	// this bar replaces it on both layouts.
+	b.sidebarCombo = newComboSearch(b, false)
+	b.sidebarCombo.onMinSizeChanged = b.refreshSidebarSearchLayout
+	b.sidebarSearch = b.sidebarCombo.entry
 	b.sidebarSearchBox = container.NewVBox(
-		widget.NewLabelWithStyle("Search library", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		container.NewBorder(nil, nil, nil, searchBtn, b.sidebarSearch),
+		b.sidebarCombo,
 		widget.NewButtonWithIcon("Explore all tags", theme.SearchIcon(), b.openTagExplorer),
 	)
 	if !b.compact {
@@ -599,8 +594,8 @@ func (b *browsePage) buildSidebar() fyne.CanvasObject {
 
 	// The tag list grows with the store; wrap it in a scroll so a large tag
 	// count doesn't inflate the window's minimum size.
-	tagTab := container.NewTabItemWithIcon("Tags", theme.ListIcon(),
-		container.NewBorder(b.sidebarSearchBox, nil, nil, nil, container.NewVScroll(ts)))
+	b.tagTabBox = container.NewBorder(b.sidebarSearchBox, nil, nil, nil, container.NewVScroll(ts))
+	tagTab := container.NewTabItemWithIcon("Tags", theme.ListIcon(), b.tagTabBox)
 	filesTab := container.NewTabItemWithIcon("Files", theme.FolderIcon(), b.fsTree.tree)
 	b.tabs = container.NewAppTabs(tagTab, filesTab)
 	b.tabs.SetTabLocation(container.TabLocationBottom)
@@ -705,40 +700,18 @@ func (b *browsePage) feedSuperseded(gen int) bool {
 	return b.feedGen.Load() != int64(gen)
 }
 
-// ensureSearchBar builds the desktop search row once. The compact layout has
-// no decorator, so it uses the ☰ menu's "Search…" dialog instead; both paths
-// land in startSearch.
+// ensureSearchBar builds the desktop combined search row once. The same
+// combo widget sits at the top of the compact Tags drawer (sidebarCombo);
+// both suggest matching tags and submit free-text library searches.
 func (b *browsePage) ensureSearchBar() fyne.CanvasObject {
 	if b.searchBox != nil {
 		return b.searchBox
 	}
-	b.searchEntry = widget.NewEntry()
-	b.searchEntry.SetPlaceHolder("Search albums, artists, tracks…")
-	b.searchEntry.OnSubmitted = func(s string) {
-		if b.searchTimer != nil {
-			b.searchTimer.Stop()
-		}
-		b.startSearch(s)
-	}
-	// Search-as-you-type, debounced: a burst of keystroke costs at most one
-	// query, and the generation guard (plus context cancel in startSearch)
-	// drops superseded results.
-	b.searchEntry.OnChanged = func(s string) {
-		if b.searchEcho {
-			b.searchEcho = false // programmatic SetText from startSearch: no echo query
-			return
-		}
-		if b.searchTimer != nil {
-			b.searchTimer.Stop()
-		}
-		b.searchTimer = time.AfterFunc(400*time.Millisecond, func() {
-			fyne.Do(func() {
-				if b.searchEntry != nil && b.searchEntry.Text == s {
-					b.startSearch(s)
-				}
-			})
-		})
-	}
+	combo := newComboSearch(b, true)
+	b.desktopCombo = combo
+	b.searchEntry = combo.entry
+	combo.onMinSizeChanged = b.refreshDesktopSearchLayout
+
 	b.searchScope = widget.NewCheck("Current selection", nil)
 	b.searchStatus = widget.NewLabel("")
 	b.searchStatus.Hide()
@@ -759,9 +732,34 @@ func (b *browsePage) ensureSearchBar() fyne.CanvasObject {
 	b.searchFieldsBtn = widget.NewButton("Fields", b.searchFieldsDialog)
 
 	controls := container.NewHBox(b.searchKindSel, b.searchModeSel, b.searchFieldsBtn)
-	row := container.NewBorder(nil, nil, b.searchScope, controls, b.searchEntry)
+	row := container.NewBorder(nil, nil, b.searchScope, controls, combo)
 	b.searchBox = container.NewVBox(row, b.searchStatus)
 	return b.searchBox
+}
+
+// refreshDesktopSearchLayout re-measures the wall header when the combo
+// dropdown expands or collapses.
+func (b *browsePage) refreshDesktopSearchLayout() {
+	if b.searchBox != nil {
+		b.searchBox.Refresh()
+	}
+	if b.searchHead != nil {
+		b.searchHead.Refresh()
+	}
+	if b.searchHost != nil {
+		b.searchHost.Refresh()
+	}
+}
+
+// refreshSidebarSearchLayout re-measures the compact Tags drawer when its
+// combo dropdown expands or collapses.
+func (b *browsePage) refreshSidebarSearchLayout() {
+	if b.sidebarSearchBox != nil {
+		b.sidebarSearchBox.Refresh()
+	}
+	if b.tagTabBox != nil {
+		b.tagTabBox.Refresh()
+	}
 }
 
 // promptSearch is the compact/layout-independent entry point: a dialog with
@@ -924,6 +922,7 @@ func (b *browsePage) startSearch(query string) {
 	}
 	if b.feed != feedSearch {
 		b.searchPrevFeed = b.feed
+		b.searchBaseAlbums = append(b.searchBaseAlbums[:0], b.albums...)
 	}
 	b.albumOpen = false
 	b.fsTree.mu.Lock()
@@ -940,18 +939,12 @@ func (b *browsePage) startSearch(query string) {
 	ctx, cancelSearch := context.WithCancel(context.Background())
 	b.searchCtx = cancelSearch
 	opts := b.searchOptions()
-	if b.searchEntry != nil && b.searchEntry.Text != query {
-		b.searchEcho = true
-		b.searchEntry.SetText(query)
-	}
-	if b.sidebarSearch != nil && b.sidebarSearch.Text != query {
-		b.sidebarSearch.SetText(query)
-	}
+	b.syncSearchText(query)
 
 	var allowed map[string]bool
 	if b.searchScope != nil && b.searchScope.Checked && b.searchPrevFeed == feedTags {
-		allowed = make(map[string]bool, len(b.albums))
-		for _, a := range b.albums {
+		allowed = make(map[string]bool, len(b.searchBaseAlbums))
+		for _, a := range b.searchBaseAlbums {
 			allowed[a.UID] = true
 		}
 	}
@@ -1029,18 +1022,37 @@ func (b *browsePage) showSearchTracks(ctx context.Context, query string, gen int
 	}()
 }
 
+// syncSearchText mirrors a library query into both combo bars when it differs
+// from what they show. Called by startSearch; a matching live search keeps the
+// dropdown open while typing.
+func (b *browsePage) syncSearchText(q string) {
+	if b.desktopCombo != nil && b.desktopCombo.Text() != q {
+		b.desktopCombo.SetText(q)
+	}
+	if b.sidebarCombo != nil && b.sidebarCombo.Text() != q {
+		b.sidebarCombo.SetText(q)
+	}
+}
+
+// clearSearchText empties both combo bars (and closes any open suggestion
+// dropdown) when the wall leaves the search feed.
+func (b *browsePage) clearSearchText() {
+	if b.desktopCombo != nil {
+		b.desktopCombo.SetText("")
+	}
+	if b.sidebarCombo != nil {
+		b.sidebarCombo.SetText("")
+	}
+}
+
 // resetSearchUI clears the search row and status when the wall leaves the
 // search feed (a tag selection, Latest, a directory). startSearch owns the
 // opposite transition and does not call it.
 func (b *browsePage) resetSearchUI() {
 	b.searchQuery = ""
 	b.searchPrevFeed = feedNone
-	if b.searchEntry != nil {
-		b.searchEntry.SetText("")
-	}
-	if b.sidebarSearch != nil {
-		b.sidebarSearch.SetText("")
-	}
+	b.searchBaseAlbums = nil
+	b.clearSearchText()
 	if b.searchStatus != nil {
 		b.searchStatus.SetText("")
 		b.searchStatus.Hide()
@@ -1057,12 +1069,7 @@ func (b *browsePage) clearSearch() {
 		b.searchCtx() // stop any in-flight search request
 		b.searchCtx = nil
 	}
-	if b.searchEntry != nil {
-		b.searchEntry.SetText("")
-	}
-	if b.sidebarSearch != nil {
-		b.sidebarSearch.SetText("")
-	}
+	b.clearSearchText()
 	if b.searchStatus != nil {
 		b.searchStatus.SetText("")
 		b.searchStatus.Hide()

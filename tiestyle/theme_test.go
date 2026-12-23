@@ -64,6 +64,20 @@ func TestForcedMode(t *testing.T) {
 	}
 }
 
+func TestNewForMode(t *testing.T) {
+	t.Setenv("TIE_THEME", "")
+	if got := NewForMode(ModeLight).variant(theme.VariantDark); got != theme.VariantLight {
+		t.Fatalf("NewForMode(light) variant = %v, want light", got)
+	}
+	if got := NewForMode(ModeDark).variant(theme.VariantLight); got != theme.VariantDark {
+		t.Fatalf("NewForMode(dark) variant = %v, want dark", got)
+	}
+	t.Setenv("TIE_THEME", "light")
+	if got := NewForMode(ModeDark).variant(theme.VariantDark); got != theme.VariantLight {
+		t.Fatalf("TIE_THEME override variant = %v, want light", got)
+	}
+}
+
 func TestRadii(t *testing.T) {
 	th := &Theme{base: theme.DefaultTheme()}
 	for _, c := range []struct {

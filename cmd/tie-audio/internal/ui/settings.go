@@ -7,8 +7,8 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	pwclient "github.com/uidbz/tie/tieaudio/client"
 	tieclient "github.com/uidbz/tie/client"
+	pwclient "github.com/uidbz/tie/tieaudio/client"
 
 	"github.com/uidbz/tie-gui/cmd/tie-audio/internal/config"
 	"github.com/uidbz/tie-gui/tieconfig"
@@ -85,6 +85,29 @@ func (a *App) buildSettingsTab() *container.TabItem {
 	}
 	a.layoutInfo = widget.NewLabel("")
 
+	// Theme override. Empty follows the operating system; Light/Dark force
+	// the tie palette and apply immediately (Fyne refreshes the window tree).
+	themeOptions := []string{
+		"System (follow OS)",
+		"Light",
+		"Dark",
+	}
+	themeValues := []string{config.ThemeSystem, config.ThemeLight, config.ThemeDark}
+	themeSel := widget.NewSelect(themeOptions, func(label string) {
+		for i, text := range themeOptions {
+			if text == label {
+				a.SetThemePreference(themeValues[i])
+				return
+			}
+		}
+	})
+	themeSel.Selected = themeOptions[0]
+	for i, mode := range themeValues {
+		if mode == a.session.Cfg.Theme {
+			themeSel.Selected = themeOptions[i]
+		}
+	}
+
 	// Startup page: what the cover wall shows at launch (and after a
 	// collection switch). Saved with the rest of the form; applies at the
 	// next launch.
@@ -146,6 +169,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 			TagExplorerView: a.session.Cfg.TagExplorerView,
 			TagExplorerSort: a.session.Cfg.TagExplorerSort,
 			Layout:          a.session.Cfg.Layout,
+			Theme:           a.session.Cfg.Theme,
 			StartupPage:     startupPageFor(startup.Selected),
 			StartupTag:      startupTag.Text,
 		}
@@ -158,6 +182,7 @@ func (a *App) buildSettingsTab() *container.TabItem {
 		widget.NewFormItem("filehost", fileHost),
 		widget.NewFormItem("layout", layout),
 		widget.NewFormItem("", a.layoutInfo),
+		widget.NewFormItem("theme", themeSel),
 		widget.NewFormItem("startup page", startup),
 		widget.NewFormItem("startup tag", startupTag),
 	)

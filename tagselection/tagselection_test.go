@@ -1,9 +1,13 @@
 package tagselection
 
 import (
+	"image/color"
 	"testing"
 
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
+
+	"github.com/uidbz/tie-gui/tiestyle"
 )
 
 // SetSelected replaces the list atomically, refreshes it, and — crucially —
@@ -108,6 +112,80 @@ func TestRemoveSelected(t *testing.T) {
 	}
 	if fired != 1 {
 		t.Errorf("a no-op removal fired the callback (%d times total)", fired)
+	}
+}
+
+// A live dark -> light theme switch must re-resolve the colors owned by the
+// tag widget itself (search dropdown surface, tag washes, star labels); stale
+// cached colors made the tag suggestions unreadable on the light palette.
+func TestThemeSwitchRefreshesTagColors(t *testing.T) {
+	t.Setenv("TIE_THEME", "")
+	a := test.NewApp()
+	tiestyle.ApplyMode(a, tiestyle.ModeDark)
+	w := test.NewWindow(nil)
+	ts := NewTagSelection(w)
+	ts.ShowStars = true
+	ts.ShowIncludeExclude = true
+	ts.AddTag("rock")
+	ts.AddTag("rock and roll")
+	ts.SetFavoritesWithStars([]string{"rock"})
+	ts.SetSelected([]string{"rock"})
+	ts.search.entry.SetText("r")
+	w.SetContent(ts)
+
+	ti := NewTagItem(true, false, ts)
+	ti.SetData(NewTagItemData("rock"))
+
+	tiestyle.ApplyMode(a, tiestyle.ModeLight)
+	ti.Refresh() // manual item is outside the window tree
+
+	light := tiestyle.NewForMode(tiestyle.ModeLight)
+	wantBg := color.NRGBAModel.Convert(light.Color(theme.ColorNameBackground, theme.VariantDark))
+	if got := color.NRGBAModel.Convert(ts.search.background.FillColor); got != wantBg {
+		t.Errorf("search dropdown background = %v, want light %v", got, wantBg)
+	}
+	wantWash := color.NRGBAModel.Convert(light.Color(tiestyle.ColorOKWash, theme.VariantDark))
+	if got := color.NRGBAModel.Convert(ti.background.FillColor); got != wantWash {
+		t.Errorf("tag item wash = %v, want light %v", got, wantWash)
+	}
+	if ts.hideSearch {
+		t.Fatal("search unexpectedly hidden")
+	}
+}
+
+func TestMatchingTags(t *testing.T) {
+	test.NewApp()
+	w := test.NewWindow(nil)
+	ts := NewTagSelection(w)
+	ts.AddTag("Rock")
+	ts.AddTag("rock and roll")
+	ts.AddTag("jazz")
+	got := ts.MatchingTags("RO")
+	if len(got) != 2 {
+		t.Fatalf("MatchingTags(RO) = %v, want 2 rock tags", got)
+	}
+	for _, tag := range got {
+		if tag != "Rock" && tag != "rock and roll" {
+			t.Errorf("MatchingTags returned %q in the wrong case", tag)
+		}
+	}
+}
+
+func TestSetSearchVisible(t *testing.T) {
+	test.NewApp()
+	w := test.NewWindow(nil)
+	ts := NewTagSelection(w)
+	withSearch := ts.MinSize().Height
+	ts.SetSearchVisible(false)
+	if ts.search.Visible() {
+		t.Error("search entry still visible")
+	}
+	if got := ts.MinSize().Height; got >= withSearch {
+		t.Errorf("hidden-search MinSize height = %v, want less than %v", got, withSearch)
+	}
+	ts.SetSearchVisible(true)
+	if !ts.search.Visible() {
+		t.Error("search entry did not come back")
 	}
 }
 

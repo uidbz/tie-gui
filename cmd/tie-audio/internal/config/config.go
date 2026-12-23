@@ -101,7 +101,19 @@ type AppConfig struct {
 	// server (see the offline package). It persists so a phone that goes
 	// out of range keeps the mode it was left in; the ☰ menu toggles it.
 	Offline bool
+	// Theme forces the tie theme variant: ThemeLight or ThemeDark. Empty
+	// (ThemeSystem) follows the operating system's light/dark setting. The
+	// TIE_THEME environment variable still overrides this for development
+	// and screenshot runs.
+	Theme string
 }
+
+// Theme preference values for AppConfig.Theme.
+const (
+	ThemeSystem = ""      // follow the operating system
+	ThemeLight  = "light" // force the light palette
+	ThemeDark   = "dark"  // force the dark palette
+)
 
 // Backend values for AppConfig.Backend.
 const (
@@ -175,7 +187,7 @@ const (
 	// StartupDownloaded shows the pinned ("downloaded") albums from the
 	// offline mirror — the natural startup page for offline use.
 	StartupDownloaded = "downloaded"
-	StartupTag       = "tag"       // albums tagged StartupTag
+	StartupTag        = "tag" // albums tagged StartupTag
 )
 
 // BrowseView values for AppConfig.BrowseView.

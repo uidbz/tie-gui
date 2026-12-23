@@ -227,15 +227,7 @@ func NewFlexTable(data *TableData, onClick func(row int)) *FlexTable {
 						widgetCell.lastGen = table.dataGen
 					}
 					// Apply row striping to widget-mode cells
-					if table.selectedRows[id.Row] {
-						widgetCell.background.FillColor = table.SelectionColor
-					} else {
-						if id.Row%2 == 0 {
-							widgetCell.background.FillColor = theme.Color(theme.ColorNameBackground)
-						} else {
-							widgetCell.background.FillColor = stripeAltColor()
-						}
-					}
+					widgetCell.background.FillColor = table.cellBg(id.Row)
 					widgetCell.background.Refresh()
 				}
 			} else {
@@ -256,15 +248,7 @@ func NewFlexTable(data *TableData, onClick func(row int)) *FlexTable {
 						cell.label.SetText(txt)
 					}
 					cell.Id = id
-					if table.selectedRows[id.Row] {
-						cell.background.FillColor = table.SelectionColor
-					} else {
-						if id.Row%2 == 0 {
-							cell.background.FillColor = theme.Color(theme.ColorNameBackground)
-						} else {
-							cell.background.FillColor = stripeAltColor()
-						}
-					}
+					cell.background.FillColor = table.cellBg(id.Row)
 				}
 			}
 		})
@@ -355,7 +339,28 @@ func (t *FlexTable) CellText(col, row int) string {
 	return t.data.Get(col, row)
 }
 
+// cellBg returns the row background for the current theme and selection.
+func (t *FlexTable) cellBg(row int) color.Color {
+	if t.selectedRows[row] {
+		return theme.Color(theme.ColorNameSelection)
+	}
+	if row%2 == 0 {
+		return theme.Color(theme.ColorNameBackground)
+	}
+	return stripeAltColor()
+}
+
 func (t *FlexTable) Refresh() {
+	// Re-resolve the cached theme colors so a live light/dark switch repaints
+	// the whole table rather than leaving old-palette cells behind.
+	t.SelectionColor = theme.Color(theme.ColorNameSelection)
+	t.CellBgColor = theme.Color(theme.ColorNameBackground)
+	t.CellBgColorAlt = stripeAltColor()
+	t.headerBgColor = theme.Color(theme.ColorNameBackground)
+	if t.dropLine != nil {
+		t.dropLine.FillColor = theme.Color(theme.ColorNamePrimary)
+		t.dropLine.Refresh()
+	}
 	// Treat an explicit Refresh as a possible content change (e.g. header-click
 	// sort mutates data in place and calls this without SetData). Bumping dataGen
 	// forces visible cells to re-run UpdateCell. The interactive column-resize
@@ -440,6 +445,15 @@ func (c *TableCell) CreateRenderer() fyne.WidgetRenderer {
 	content := container.NewStack(c.background, c.label)
 	clipped := container.NewClip(content)
 	return &tableCellRenderer{clip: clipped, content: content}
+}
+
+// Refresh re-resolves the row background for the current theme/selection.
+func (c *TableCell) Refresh() {
+	if c.background != nil && c.table != nil {
+		c.background.FillColor = c.table.cellBg(c.Id.Row)
+		c.background.Refresh()
+	}
+	c.BaseWidget.Refresh()
 }
 
 // tableCellRenderer lays the cell content out itself instead of delegating to a
@@ -790,6 +804,15 @@ func (h *Header) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(item)
 }
 
+// Refresh re-resolves the header surface color for the current theme.
+func (h *Header) Refresh() {
+	if h.background != nil {
+		h.background.FillColor = theme.Color(theme.ColorNameBackground)
+		h.background.Refresh()
+	}
+	h.BaseWidget.Refresh()
+}
+
 func (h *Header) RefreshSortIcon() {
 	defer h.Refresh()
 
@@ -916,6 +939,9 @@ func (r *widgetCellRenderer) Refresh() {
 	// Update the clip container's content when cell content changes
 	if r.clip.Content != r.cell.content {
 		r.clip.Content = r.cell.content
+	}
+	if r.cell.table != nil && r.cell.background != nil {
+		r.cell.background.FillColor = r.cell.table.cellBg(r.cell.currentID.Row)
 	}
 	// Lay the content out at the cell's size. A recycled table cell keeps its
 	// old size, so replacing its content does not trigger a Resize/Layout pass
