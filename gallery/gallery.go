@@ -181,6 +181,13 @@ type Gallery struct {
 	// sizeWatcher reports grid-width changes so the pagination links are
 	// rebuilt when the window is resized (2-6 page slots by width).
 	sizeWatcher *sizeWatcher
+	// gridWidth is the last width the sizeWatcher reported for the grid area.
+	// buildPagination uses it instead of grid.Size(): the sizeWatcher is
+	// stacked below the scroll container, so the layout cascade resizes it
+	// *before* the scroll resizes the grid — grid.Size() is still the old
+	// (or 0x0) value when the pagination is rebuilt, which collapsed the
+	// page links to the first/last pair until the next window resize.
+	gridWidth float32
 	// imageMenuButton/imageMenuOverlay float a ☰ menu button over the
 	// bottom-right of the single-image view so the gallery menu (image
 	// info, filename toggle) is reachable while an image is open; the
@@ -440,9 +447,12 @@ func (viewer *Gallery) CreateView() {
 	}
 	// The size watcher sits below the scroll container (never intercepting
 	// pointer events) and reports grid-width changes so the pagination links
-	// can be rebuilt for the new window width.
+	// can be rebuilt for the new window width. The reported width is the
+	// authoritative grid-area width: the cascade resizes the watcher before
+	// the scroll resizes the grid, so grid.Size() lags behind at this moment.
 	if viewer.sizeWatcher == nil {
 		viewer.sizeWatcher = newSizeWatcher(func(width float32) {
+			viewer.gridWidth = width
 			if viewer.galleryLoaded && viewer.bottomBar != nil {
 				viewer.buildPagination()
 			}
@@ -660,10 +670,14 @@ func (viewer *Gallery) LoadGallery() {
 	// goroutine and ChangeGallery/ChangePage rewrite layout.offset, so
 	// reading either inside the spawned goroutine would race with them.
 	imageFiles, offset := viewer.imageFiles, viewer.layout.offset
+	// Assign the placement's sequence number here, on the UI goroutine, so
+	// "newest request" is well-defined even when the spawned goroutines run
+	// out of order (see placeTiles).
+	seq := viewer.layout.placeSeq.Add(1)
 	viewer.layout.placement.Add(1)
 	go func() {
 		defer viewer.layout.placement.Done()
-		viewer.layout.placeTiles(imageFiles, offset)
+		viewer.layout.placeTiles(imageFiles, offset, seq)
 	}()
 	viewer.buildPagination()
 	viewer.galleryLoaded = true

@@ -103,10 +103,15 @@ func (viewer *Gallery) buildPagination() {
 		viewer.maxPages = 1
 	}
 
-	slots := maxPageSlots
-	if viewer.layout != nil && viewer.layout.grid != nil {
-		slots = paginationSlotCount(viewer.layout.grid.Size().Width)
+	// Prefer the width the sizeWatcher reported (it fires before the grid is
+	// resized, so grid.Size() is stale at that moment); fall back to the
+	// grid's own size once it is known. An unknown width (before the first
+	// layout pass) yields the minimum slot count, as before.
+	w := viewer.gridWidth
+	if w <= 0 && viewer.layout != nil && viewer.layout.grid != nil {
+		w = viewer.layout.grid.Size().Width
 	}
+	slots := paginationSlotCount(w)
 	pages := pageSlots(viewer.currentPage, viewer.maxPages, slots)
 	prevPageIdx := -1
 	for _, i := range pages {

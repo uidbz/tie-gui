@@ -9,6 +9,7 @@ import (
 	stdraw "image/draw"
 	"image/jpeg"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 
@@ -23,6 +24,7 @@ import (
 	"fyne.io/fyne/v2"
 
 	"sync"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/theme"
@@ -75,9 +77,14 @@ type TileLayout struct {
 	tileCache  *tileCache
 	showLabels bool
 	// placeMu serializes overlapping PlaceTiles calls (rapid page changes,
-	// re-sorts): the last placement must win deterministically — its tile
-	// install is queued last and its results land on its own tiles.
-	placeMu sync.Mutex
+	// re-sorts). The mutex alone does not make the last-*launched* placement
+	// win — goroutines do not acquire it in launch order — so each placement
+	// carries a sequence number (assigned on the UI thread in LoadGallery)
+	// and a placement whose sequence is older than one already installed
+	// skips, guaranteeing the newest request wins regardless of scheduling.
+	placeMu   sync.Mutex
+	placeSeq  atomic.Uint64 // latest sequence assigned
+	placedSeq atomic.Uint64 // latest sequence installed
 	// Direct access to avoid back-reference through viewer
 	thumbnailer   Thumbnailer
 	refreshThumbs bool
@@ -181,19 +188,25 @@ func (layout *TileLayout) Clear() {
 }
 
 func (layout *TileLayout) PlaceTiles(imageFiles []*ImageInfo) {
-	layout.placeTiles(imageFiles, layout.offset)
+	layout.placeTiles(imageFiles, layout.offset, layout.placeSeq.Add(1))
 }
 
 // placeTiles places the page starting at offset. Background callers pass an
 // offset snapshotted on the UI goroutine: layout.offset is written there
 // (ChangeGallery, ChangePage), so reading it here would race a newer
-// placement.
-func (layout *TileLayout) placeTiles(imageFiles []*ImageInfo, offset int) {
-	// Serialize overlapping placements (rapid page taps, re-sorts): the
-	// last placement's install is queued last, so it wins deterministically
-	// and its results land on its own tiles.
+// placement. seq is the placement's sequence number (assigned on the UI
+// thread in LoadGallery): a placement that is no longer the newest — a newer
+// one already installed while this goroutine waited on placeMu — skips, so
+// the last *request* wins even when the goroutines run out of order.
+func (layout *TileLayout) placeTiles(imageFiles []*ImageInfo, offset int, seq uint64) {
+	// Serialize overlapping placements (rapid page taps, re-sorts), then drop
+	// this placement if a newer one has already won the lock.
 	layout.placeMu.Lock()
 	defer layout.placeMu.Unlock()
+	if layout.placedSeq.Load() > seq {
+		return // superseded by a newer placement
+	}
+	layout.placedSeq.Store(seq)
 
 	// Decode the placeholder image once and share it across all placeholder
 	// tiles on this page (previously each tile decoded loading.png again
@@ -213,7 +226,7 @@ func (layout *TileLayout) placeTiles(imageFiles []*ImageInfo, offset int) {
 	// UI thread together with the grid objects.
 	newTiles := make([]*Tile, 0, end-offset)
 	for i := offset; i < end; i++ {
-		tile := layout.newImageTileFromImage(placeholder, imageFiles[i], func(t *Tile) {})
+		tile := layout.newImageTileFromImage(placeholder, imageFiles[i], layout.tabFn)
 		newTiles = append(newTiles, tile)
 	}
 
@@ -302,6 +315,76 @@ func (layout *TileLayout) placeTiles(imageFiles []*ImageInfo, offset int) {
 func (layout *TileLayout) relayoutGrid() {
 	layout.Layout(layout.grid.Objects, layout.grid.Size())
 	canvas.Refresh(layout.grid)
+	layout.syncScrollRange()
+}
+
+// syncScrollRange keeps the scroll consistent with the grid's height after a
+// relayout. The content height changes as thumbnails load — most entries
+// carry no stored dimensions, so tiles start as square placeholders and are
+// re-flowed to their real aspect ratios — but a MinSize change does not make
+// Fyne re-run the scroll's layout pass, so the scrollable range (Content.Size)
+// and the offset can be left describing the old, taller content: the user
+// scrolls past the end into blank space. Mirroring the scroll renderer's
+// content sizing here (and clamping the offset) keeps the range and the
+// viewport on the real content.
+func (layout *TileLayout) syncScrollRange() {
+	v := layout.viewer
+	if v == nil || v.scroll == nil || v.scroll.Content == nil {
+		return
+	}
+	if !finiteFloat(layout.minHeight) {
+		return // a poisoned layout height must never reach the scroll content
+	}
+	sc := v.scroll
+	if sc.Size().Width <= 0 || sc.Size().Height <= 0 {
+		return // window not laid out yet
+	}
+	content := sc.Content
+	tw := content.MinSize().Width
+	if w := sc.Size().Width; w > tw {
+		tw = w
+	}
+	th := content.MinSize().Height
+	if h := sc.Size().Height; h > th {
+		th = h
+	}
+	if !finiteFloat(tw) || !finiteFloat(th) {
+		return
+	}
+	target := fyne.NewSize(tw, th)
+	if content.Size() != target {
+		content.Resize(target)
+	}
+	off := sc.Offset
+	maxY := layout.minHeight - sc.Size().Height
+	if maxY < 0 {
+		maxY = 0
+	}
+	if off.Y > maxY {
+		sc.ScrollToOffset(fyne.NewPos(off.X, maxY))
+	}
+}
+
+// finiteFloat reports whether v is a normal finite number (not NaN or ±Inf).
+func finiteFloat(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+// tileAspect returns the tile's width/height ratio used by the justified row
+// layout, falling back to 1 for malformed tiles (missing/zero dimensions or a
+// non-finite ratio). A single 0x0 tile must never turn a row height, the
+// running y position, or the pagination button's position into NaN: the
+// driver's hit-test bounds checks fail open on NaN, so a NaN-positioned
+// "Load Next Page" button intercepts every click in the grid.
+func tileAspect(tile *Tile) float32 {
+	if tile == nil {
+		return 1
+	}
+	aspect := tile.width / tile.height
+	if !(aspect > 0) || math.IsInf(float64(aspect), 0) || math.IsNaN(float64(aspect)) {
+		return 1
+	}
+	return aspect
 }
 
 func (layout *TileLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
@@ -348,7 +431,18 @@ func (layout *TileLayout) Layout(objects []fyne.CanvasObject, containerSize fyne
 	if len(layout.tiles) < n {
 		n = len(layout.tiles)
 	}
-	if n == 0 || containerSize.Width < targetH {
+	if n == 0 {
+		// Empty page (a tag query that matched nothing, a cleared gallery):
+		// there is no content, so the scrollable height must collapse. The
+		// previous page's minHeight would otherwise leave the scroll range
+		// tall — blank space below nothing that can be scrolled past.
+		layout.minHeight = 0
+		return
+	}
+	if !finiteFloat(containerSize.Width) || containerSize.Width < targetH {
+		// Grid not wide enough to lay out yet (before the first window
+		// layout pass); keep the current minHeight — a real Layout pass
+		// follows once the grid is sized.
 		return
 	}
 
@@ -364,12 +458,7 @@ func (layout *TileLayout) Layout(objects []fyne.CanvasObject, containerSize fyne
 		// "full" (its height would be ≤ targetH). We break as soon as that
 		// threshold is crossed, locking in the row boundary.
 		for i < n {
-			tile := layout.tiles[i]
-			aspect := tile.width / tile.height
-			if aspect <= 0 {
-				aspect = 1.0 // safety: avoid division by zero for malformed tiles
-			}
-			sumAspect += aspect
+			sumAspect += tileAspect(layout.tiles[i])
 			i++
 
 			numGaps := float32(i - rowStart - 1)
@@ -397,11 +486,7 @@ func (layout *TileLayout) Layout(objects []fyne.CanvasObject, containerSize fyne
 		// container's clip rect, so all tiles are positioned unconditionally.
 		x := float32(0)
 		for k := rowStart; k < i; k++ {
-			tile := layout.tiles[k]
-			aspect := tile.width / tile.height
-			if aspect <= 0 {
-				aspect = 1.0
-			}
+			aspect := tileAspect(layout.tiles[k])
 			tileW := aspect * rowH
 			objects[k].Resize(fyne.NewSize(tileW, rowH+extraH))
 			objects[k].Move(fyne.NewPos(x, currentY))
@@ -563,6 +648,14 @@ func (layout *TileLayout) tileUpdater() {
 				if idx < 0 || idx >= len(layout.tiles) || layout.tiles[idx].Info != r.info {
 					continue
 				}
+				// A tile served from the per-path tile cache carries the
+				// ImageInfo/order/tabFn of the request that first built it.
+				// Rebind it to this gallery's current entry so clicks and
+				// showGallery use the right order/page.
+				r.tile.Info = r.info
+				r.tile.Viewer = layout.viewer
+				r.tile.layout = layout
+				r.tile.tabFn = layout.tabFn
 				layout.tiles[idx] = r.tile
 				if idx < len(layout.grid.Objects) {
 					layout.grid.Objects[idx] = r.tile
@@ -1102,8 +1195,8 @@ func (layout *TileLayout) NewImageTile(reader io.ReadSeeker, info *ImageInfo, ta
 	if err != nil {
 		return nil, err
 	}
-	if decoded == nil {
-		return nil, errors.New("decode returned no image")
+	if decoded == nil || decoded.Bounds().Dx() <= 0 || decoded.Bounds().Dy() <= 0 {
+		return nil, errors.New("decode returned an empty image")
 	}
 	return layout.newImageTileFromImage(toRGBA(decoded), info, tabFn), nil
 }
@@ -1144,9 +1237,15 @@ func (layout *TileLayout) newImageTileFromImage(decoded image.Image, info *Image
 		// carry the correct aspect ratio, avoiding layout reflow on load.
 		t.width = float32(info.Width)
 		t.height = float32(info.Height)
-	} else {
-		t.width = float32(img.Image.Bounds().Max.X)
-		t.height = float32(img.Image.Bounds().Max.Y)
+	} else if img.Image != nil {
+		b := img.Image.Bounds()
+		t.width = float32(b.Dx())
+		t.height = float32(b.Dy())
+	}
+	if !(t.width > 0) || !(t.height > 0) || !finiteFloat(t.width) || !finiteFloat(t.height) {
+		// Empty/undecodable content: give the tile a valid 1:1 aspect rather
+		// than letting 0/0 poison the justified layout with NaN.
+		t.width, t.height = 1, 1
 	}
 	t.landscape = t.width > t.height
 	t.Content = img

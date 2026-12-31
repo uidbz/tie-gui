@@ -198,7 +198,9 @@ func TestIsImageFileRaw(t *testing.T) {
 		{"nef by extension (tiff media type)", client.File{Filename: "a.nef", MediaType: "image/tiff"}, false},
 		{"raw extension", client.File{Filename: "a.raw", MediaType: "image/tiff"}, false},
 		{"dng by extension", client.File{Filename: "a.dng", MediaType: "image/tiff"}, false},
+		{"extensionless tiff raw (sony arw without suffix)", client.File{Filename: "DSC01281", MediaType: "image/tiff"}, false},
 		{"tiff is still an image", client.File{Filename: "a.tif", MediaType: "image/tiff"}, true},
+		{"tiff extension is still an image", client.File{Filename: "a.tiff", MediaType: "image/tiff"}, true},
 		{"image tie-type fallback", client.File{Filename: "a.jpg", TieType: client.TieImageFile}, true},
 		{"raw by tie-type fallback", client.File{Filename: "a.cr2", TieType: client.TieImageFile}, false},
 	}

@@ -139,6 +139,9 @@ func (t *Thumbnailer) GetThumbnail(info *gallery.ImageInfo) (io.ReadSeeker, erro
 	}
 	origW := decoded.Bounds().Max.X
 	origH := decoded.Bounds().Max.Y
+	if origW <= 0 || origH <= 0 {
+		return nil, errors.New("tiethumb: decoded image has no pixels")
+	}
 	scaled := gallery.ScaleImage(decoded, t.tileWidth*2)
 	decoded = nil
 	buf := &bytes.Buffer{}
@@ -187,6 +190,15 @@ func (t *Thumbnailer) GetThumbnail(info *gallery.ImageInfo) (io.ReadSeeker, erro
 // up with a single Get. ok is false when no mapping exists or the blob is
 // unavailable (e.g. reaped from the filehost), in which case the caller
 // regenerates and re-uploads.
+// validThumbnail reports whether data is a decodable non-empty JPEG. Cached
+// thumbnails written before empty decodes were rejected can be 0x0 JPEGs;
+// treating those as a cache miss regenerates a real thumbnail instead of
+// handing the gallery a tile with zero dimensions.
+func validThumbnail(data []byte) bool {
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+	return err == nil && cfg.Width > 0 && cfg.Height > 0
+}
+
 func (t *Thumbnailer) thumbnailReader(tr ThumbReader) (rs io.ReadSeeker, ok bool) {
 	tc := t.tie()
 	host := t.host()
@@ -210,8 +222,9 @@ func (t *Thumbnailer) thumbnailReader(tr ThumbReader) (rs io.ReadSeeker, ok bool
 	}
 	if local != nil {
 		// Offline mirror: the thumbnail blob is local or absent. An absent
-		// one falls through to regeneration from the (local) original blob.
-		if data, err := local.ReadAll(thumbHash); err == nil {
+		// (or corrupt) one falls through to regeneration from the (local)
+		// original blob.
+		if data, err := local.ReadAll(thumbHash); err == nil && validThumbnail(data) {
 			return bytes.NewReader(data), true
 		}
 		if host.URL == "" {
@@ -224,6 +237,9 @@ func (t *Thumbnailer) thumbnailReader(tr ThumbReader) (rs io.ReadSeeker, ok bool
 	}
 	data, err := io.ReadAll(r)
 	if err != nil {
+		return nil, false
+	}
+	if !validThumbnail(data) {
 		return nil, false
 	}
 	return bytes.NewReader(data), true

@@ -197,7 +197,12 @@ The bottom bar shows **2-6 numbered page links** depending on the grid width
 visible, and hidden middle ranges collapsed into "…" labels (`pageSlots`).
 Fyne has no window-resize callback, so a transparent `sizeWatcher` widget
 stacked **below** the scroll container (it never intercepts pointer events)
-reports grid-width changes and rebuilds the links on window resize.
+reports grid-width changes and rebuilds the links on window resize. The
+reported width is stored as `viewer.gridWidth` and is what `buildPagination`
+sizes the links against — **not** `grid.Size()`: the stack layout resizes the
+watcher *before* the scroll resizes the grid, so `grid.Size()` is still the
+old (or 0x0) value when the links are rebuilt, which collapsed them to the
+first/last pair until the next window resize.
 
 - **Page navigation scrolls to the top**: `LoadGallery` always resets the
   scroll offset to 0 (new page, new directory, new tag query).

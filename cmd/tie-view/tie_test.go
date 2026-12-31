@@ -34,6 +34,11 @@ func TestClassifyTieRow(t *testing.T) {
 		{"image file", tieRow([]string{"file", "image-file"}, "image/jpeg"), tieRowFile},
 		{"image by media type", tieRow([]string{"unknown-file"}, "image/jpeg"), tieRowFile},
 		{"image by media type, no tie-type", tieRow(nil, "image/png"), tieRowFile},
+		{"extensionless tiff raw", client.Row{Attributes: map[string][]string{
+			"tie-type":   {"file", "image-file"},
+			"media-type": {"image/tiff"},
+			"filename":   {"DSC01281"},
+		}}, tieRowSkip},
 		{"audio file", tieRow([]string{"file", "audio-file"}, "audio/x-flac"), tieRowSkip},
 		{"audio by media type", tieRow(nil, "audio/x-flac"), tieRowSkip},
 		{"plain directory", tieRow([]string{"directory"}, ""), tieRowSkip},

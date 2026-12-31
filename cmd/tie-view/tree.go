@@ -507,7 +507,14 @@ func isRaw(mediaType, filename string) bool {
 	if rawMediaTypes[strings.ToLower(mediaType)] {
 		return true
 	}
-	return rawExtensions[strings.ToLower(filepath.Ext(filename))]
+	ext := strings.ToLower(filepath.Ext(filename))
+	// Some imported camera raws lost their filename extension while keeping
+	// the TIFF media type (e.g. Sony ARW stored as filename "DSC01281",
+	// media-type "image/tiff"). A real TIFF still carries .tif/.tiff.
+	if ext == "" && strings.EqualFold(mediaType, "image/tiff") {
+		return true
+	}
+	return rawExtensions[ext]
 }
 
 // baseName returns the last segment of a slash path ("" for "/").

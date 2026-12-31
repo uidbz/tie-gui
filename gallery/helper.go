@@ -1,6 +1,7 @@
 package gallery
 
 import (
+	"errors"
 	"image"
 	"io"
 	"io/fs"
@@ -29,6 +30,13 @@ func Decode(reader io.ReadSeeker) (image.Image, string, error) {
 	img, fmt, err := image.Decode(reader)
 	if err != nil {
 		return img, fmt, err
+	}
+	if img == nil || img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
+		// Go's TIFF decoder reports success with a 0x0 image for TIFF-based
+		// camera raws, and an encoded 0x0 JPEG decodes without error too.
+		// Treat those as undecodable instead of letting an empty bitmap
+		// reach the layout (0/0 aspect => NaN positions).
+		return nil, fmt, errors.New("decoded image has no pixels")
 	}
 	orientation := "1"
 	if fmt == "jpeg" {
