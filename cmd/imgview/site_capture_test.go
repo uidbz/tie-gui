@@ -75,7 +75,7 @@ func TestSiteCapture(t *testing.T) {
 
 	// Give the thumbnail workers time to land. The software driver has no
 	// compositor to poke us, so poll for tiles whose images are no longer the
-	// 50x50 loading placeholder.
+	// placeholder tile.
 	waitForGallery(t, win, 15*time.Second)
 
 	if scene == "" || scene == "gallery" {
@@ -129,10 +129,8 @@ func walkTiles(o fyne.CanvasObject, fn func(*gallery.Tile)) {
 func totalTiles(o fyne.CanvasObject) (total, ready int) {
 	walkTiles(o, func(t *gallery.Tile) {
 		total++
-		if t.Content != nil && t.Content.Image != nil {
-			if b := t.Content.Image.Bounds(); b.Dx() != 50 || b.Dy() != 50 {
-				ready++
-			}
+		if t.Content != nil && t.Content.Resource == nil && t.Content.Image != nil {
+			ready++
 		}
 	})
 	return

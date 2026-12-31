@@ -19,8 +19,6 @@ import (
 	"strconv"
 	"time"
 
-	_ "embed"
-
 	"fyne.io/fyne/v2"
 
 	"sync"
@@ -32,9 +30,6 @@ import (
 
 	"github.com/uidbz/tie-gui/mpvplayer"
 )
-
-//go:embed loading.png
-var loading []byte
 
 // labelHeight returns the height reserved below each tile for the name label
 // when filenames are shown. It follows the theme's text metric instead of a
@@ -105,9 +100,10 @@ type TileLayout struct {
 // loadedTile carries a finished thumbnail tile from a loader worker to the
 // tileUpdater goroutine, which batches UI-thread write-backs.
 type loadedTile struct {
-	info *ImageInfo
-	tile *Tile
-	seq  uint64
+	info  *ImageInfo
+	tile  *Tile
+	image image.Image // decoded RGBA when the worker built a new thumbnail
+	seq   uint64
 }
 
 // loadRequest carries one thumbnail job tagged with the placement sequence
@@ -145,6 +141,7 @@ type Tile struct {
 	// dragOverlay covers the whole tile when the viewer enables tile dragging
 	// (OnTileDragged set, desktop); it forwards taps and drives the drag hooks.
 	dragOverlay *tileDragOverlay
+	renderer    *TileRenderer
 }
 
 func NewTileLayout(config Config, window fyne.Window, app fyne.App, viewer *Gallery, tabFn func(t *Tile)) *TileLayout {
@@ -159,7 +156,11 @@ func NewTileLayout(config Config, window fyne.Window, app fyne.App, viewer *Gall
 	// whole previous page).
 	maxCacheSize := 1500
 	if viewer.Platform().IsMobile() {
-		maxCacheSize = 300
+		// Mobile thumbnails are resized to 2*TileWidth (400px wide) and the
+		// cache now releases evicted bitmaps immediately; 150 keeps about a
+		// page and a half without accumulating hundreds of MB across tag
+		// filters/pages (which led to GC stalls and Android freezes).
+		maxCacheSize = 150
 	}
 
 	// Default: labels off to save vertical space (mobile optimization)
@@ -222,36 +223,22 @@ func (layout *TileLayout) placeTiles(imageFiles []*ImageInfo, offset int, seq ui
 	layout.placedSeq.Store(seq)
 	layout.loadSeq.Store(seq)
 
-	// Decode the placeholder image once and share it across all placeholder
-	// tiles on this page (previously each tile decoded loading.png again
-	// because the shared reader was consumed after the first decode).
-	placeholder, _, err := Decode(bytes.NewReader(loading))
-	if err != nil || placeholder == nil {
-		placeholder = image.NewNRGBA(image.Rect(0, 0, 1, 1))
-	}
-
 	end := offset + layout.config.General.ImagesPerPage
 	if end > len(imageFiles) {
 		end = len(imageFiles)
 	}
-	// Start each page with a fresh tile list, indexed relative to
-	// layout.offset (same indexing imageLoader and Layout use). Build it
-	// locally on this background goroutine; layout.tiles is assigned on the
-	// UI thread together with the grid objects.
-	newTiles := make([]*Tile, 0, end-offset)
-	for i := offset; i < end; i++ {
-		tile := layout.newImageTileFromImage(placeholder, imageFiles[i], layout.tabFn)
-		newTiles = append(newTiles, tile)
-	}
-
-	// Install the new page's tiles BEFORE enqueueing the load work. A
-	// worker result can only exist after an item has been enqueued, so the
-	// tileUpdater's flush fyne.Do is always queued after this install and
-	// its Info guard matches the new placeholders. The old order (enqueue
-	// first, install after) let fast cache-hit flushes run against the
-	// previous page's tile list and drop the new page's results as
-	// "stale", leaving permanent placeholder tiles.
+	// Install the new page's placeholder tiles on the UI goroutine (Fyne
+	// widgets and SVG canvas objects must be created there — building them on
+	// this worker goroutine tripped Fyne's cross-thread warnings and could
+	// corrupt the driver/GL state on Android). The install is queued BEFORE
+	// enqueueing the load work: a worker result can only exist after an item
+	// has been enqueued, so the tileUpdater's flush fyne.Do is always queued
+	// after this install and its Info guard matches the new placeholders.
 	fyne.Do(func() {
+		newTiles := make([]*Tile, 0, end-offset)
+		for i := offset; i < end; i++ {
+			newTiles = append(newTiles, layout.newPlaceholderTile(imageFiles[i]))
+		}
 		layout.tiles = newTiles
 		layout.grid.Objects = make([]fyne.CanvasObject, 0, len(newTiles))
 		for _, tile := range newTiles {
@@ -558,16 +545,7 @@ func (layout *TileLayout) scrollToOffset(y, h float32) {
 func (layout *TileLayout) ToggleLabels() {
 	layout.showLabels = !layout.showLabels
 	for _, t := range layout.tiles {
-		for _, lbl := range []*widget.Label{t.nameLabel, t.subLabel} {
-			if lbl == nil {
-				continue
-			}
-			if layout.showLabels {
-				lbl.Show()
-			} else {
-				lbl.Hide()
-			}
-		}
+		layout.syncTileLabels(t)
 	}
 	fyne.Do(func() {
 		layout.relayoutGrid()
@@ -588,6 +566,10 @@ func (layout *TileLayout) tileToCache(path string, tile *Tile) {
 // but a permanently failing entry must not spin forever).
 const maxTileLoadAttempts = 3
 
+// errNoThumbnail marks a known "no preview available" condition (e.g. video
+// frame extraction failed) that should leave the placeholder without retries.
+var errNoThumbnail = errors.New("no thumbnail available")
+
 // imageLoader is a worker goroutine that drains imagesToLoad, builds (or
 // fetches from cache) the real thumbnail tile, and forwards it to the
 // tileUpdater for batched UI write-back. currentlyLoading.Add is called by
@@ -603,32 +585,37 @@ func (layout *TileLayout) imageLoader() {
 			continue
 		}
 		tc := req.info
-		var tile *Tile
 		if t, ok := layout.tileFromCache(tc.Path); ok {
-			tile = t
-		} else {
-			thumb, err := layout.GetThumbnail(tc)
-			if err == nil {
-				tile, err = layout.NewImageTile(thumb, tc, layout.tabFn)
-			}
-			if err != nil {
-				// Thumbnail failed (network hiccup, truncated blob, ...):
-				// re-queue with a bounded budget so a transient failure
-				// does not leave a permanent placeholder. Once the budget
-				// is spent the placeholder stays (previous behavior).
-				// Do not re-queue work for a page that has since been
-				// replaced — workers must not keep a dead generation busy.
-				if tc.loadAttempts < maxTileLoadAttempts && req.seq == layout.loadSeq.Load() {
-					tc.loadAttempts++
-					layout.currentlyLoading.Add(1)
-					layout.imagesToLoad <- req
-				}
-				layout.currentlyLoading.Done()
-				continue
-			}
-			layout.tileToCache(tc.Path, tile)
+			layout.results <- loadedTile{info: tc, tile: t, seq: req.seq}
+			layout.currentlyLoading.Done()
+			continue
 		}
-		layout.results <- loadedTile{info: tc, tile: tile, seq: req.seq}
+		// Download/decode the thumbnail OFF the UI goroutine; only pure image
+		// work happens here. The Fyne Tile/canvas objects are built by
+		// tileUpdater inside fyne.Do.
+		thumb, err := layout.GetThumbnail(tc)
+		var rgba image.Image
+		if err == nil {
+			rgba, err = decodeTileImage(thumb, int(layout.config.General.TileWidth)*2)
+		}
+		if err != nil {
+			// Thumbnail failed (network hiccup, truncated blob, ...):
+			// re-queue with a bounded budget so a transient failure
+			// does not leave a permanent placeholder. Once the budget
+			// is spent the placeholder stays (previous behavior).
+			// errNoThumbnail (e.g. a video whose frame extraction failed)
+			// deliberately leaves the placeholder without retrying.
+			// Do not re-queue work for a page that has since been
+			// replaced — workers must not keep a dead generation busy.
+			if !errors.Is(err, errNoThumbnail) && tc.loadAttempts < maxTileLoadAttempts && req.seq == layout.loadSeq.Load() {
+				tc.loadAttempts++
+				layout.currentlyLoading.Add(1)
+				layout.imagesToLoad <- req
+			}
+			layout.currentlyLoading.Done()
+			continue
+		}
+		layout.results <- loadedTile{info: tc, image: rgba, seq: req.seq}
 		layout.currentlyLoading.Done()
 	}
 }
@@ -692,14 +679,24 @@ func (layout *TileLayout) tileUpdater() {
 				if idx < 0 || idx >= len(layout.tiles) || layout.tiles[idx].Info != r.info {
 					continue
 				}
+				if r.tile == nil {
+					if r.image == nil {
+						continue
+					}
+					// New thumbnail: build its Fyne Tile here on the UI
+					// goroutine (never in the loader worker).
+					r.tile = layout.newImageTileFromImage(r.image, r.info, layout.tabFn)
+					layout.tileToCache(r.info.Path, r.tile)
+				}
 				// A tile served from the per-path tile cache carries the
 				// ImageInfo/order/tabFn of the request that first built it.
 				// Rebind it to this gallery's current entry so clicks and
-				// showGallery use the right order/page.
+				// showGallery use the right order/page; refresh its labels.
 				r.tile.Info = r.info
 				r.tile.Viewer = layout.viewer
 				r.tile.layout = layout
 				r.tile.tabFn = layout.tabFn
+				layout.syncTileLabels(r.tile)
 				layout.tiles[idx] = r.tile
 				if idx < len(layout.grid.Objects) {
 					layout.grid.Objects[idx] = r.tile
@@ -1038,7 +1035,7 @@ const videoPreviewFrames = 10
 // video entry (local file or network-backed CustomReader). It extracts the
 // frame at info.previewIndex (changed by swiping the tile), scales it to
 // 2×tileWidth wide, and overlays a circular play icon in the top-left corner.
-// On any failure it falls back to the loading placeholder.
+// On any failure it returns errNoThumbnail so the SVG placeholder stays.
 func (layout *TileLayout) videoThumbnail(info *ImageInfo) (io.ReadSeeker, error) {
 	tileW := int(layout.config.General.TileWidth)
 
@@ -1071,7 +1068,7 @@ func (layout *TileLayout) videoThumbnail(info *ImageInfo) (io.ReadSeeker, error)
 		frame = mpvplayer.ExtractFramePercent(info.Path, tileW2, tileW2, percent)
 	}
 	if frame == nil {
-		return bytes.NewReader(loading), nil
+		return nil, errNoThumbnail
 	}
 
 	// Scale to 2×tileWidth wide, keeping aspect ratio.
@@ -1234,7 +1231,12 @@ const (
 	max      = lvlDeep * dirWidth
 )
 
-func (layout *TileLayout) NewImageTile(reader io.ReadSeeker, info *ImageInfo, tabFn func(t *Tile)) (*Tile, error) {
+// decodeTileImage decodes thumbnail bytes into upload-ready RGBA pixels,
+// downscaling to maxWidth when the cached thumbnail is larger than this
+// layout's display needs (desktop-generated 600px thumbnails viewed on a
+// 200dp mobile tile). It does not touch Fyne objects and is safe on a loader
+// goroutine.
+func decodeTileImage(reader io.ReadSeeker, maxWidth int) (image.Image, error) {
 	decoded, _, err := Decode(reader)
 	if err != nil {
 		return nil, err
@@ -1242,7 +1244,21 @@ func (layout *TileLayout) NewImageTile(reader io.ReadSeeker, info *ImageInfo, ta
 	if decoded == nil || decoded.Bounds().Dx() <= 0 || decoded.Bounds().Dy() <= 0 {
 		return nil, errors.New("decode returned an empty image")
 	}
-	return layout.newImageTileFromImage(toRGBA(decoded), info, tabFn), nil
+	if maxWidth > 0 && decoded.Bounds().Dx() > maxWidth {
+		decoded = ScaleImage(decoded, maxWidth)
+	}
+	return toRGBA(decoded), nil
+}
+
+// NewImageTile decodes reader and builds a Tile synchronously. Must be called
+// on the UI goroutine (it creates Fyne widgets); the gallery's loader workers
+// instead decode via decodeTileImage and let tileUpdater build the tile.
+func (layout *TileLayout) NewImageTile(reader io.ReadSeeker, info *ImageInfo, tabFn func(t *Tile)) (*Tile, error) {
+	rgba, err := decodeTileImage(reader, int(layout.config.General.TileWidth)*2)
+	if err != nil {
+		return nil, err
+	}
+	return layout.newImageTileFromImage(rgba, info, tabFn), nil
 }
 
 // toRGBA converts img to *image.RGBA. The GL painter uploads *image.RGBA
@@ -1262,20 +1278,34 @@ func toRGBA(img image.Image) *image.RGBA {
 	return rgba
 }
 
-// newImageTileFromImage builds a tile around an already-decoded image.
-// PlaceTiles uses it to share one decoded placeholder across all tiles on a
-// page instead of decoding loading.png once per tile. The image is not
-// mutated afterwards, so sharing it between canvas.Image objects is safe.
+// newImageTileFromImage builds a Tile around a decoded thumbnail. Must run on
+// the UI goroutine (creates canvas.Image / label widgets).
 func (layout *TileLayout) newImageTileFromImage(decoded image.Image, info *ImageInfo, tabFn func(t *Tile)) *Tile {
-	t := &Tile{
-		Viewer: layout.viewer,
-		layout: layout,
-	}
 	img := canvas.NewImageFromImage(decoded) // do not resize if picture is smaller than tile
-
 	img.ScaleMode = canvas.ImageScaleFastest
 	img.FillMode = canvas.ImageFillContain
-	t.Info = info
+	return layout.newTile(info, img, tabFn)
+}
+
+// newPlaceholderTile builds a Tile showing the shared SVG placeholder. Must
+// run on the UI goroutine.
+func (layout *TileLayout) newPlaceholderTile(info *ImageInfo) *Tile {
+	img := canvas.NewImageFromImage(placeholderImage())
+	img.ScaleMode = canvas.ImageScaleFastest
+	img.FillMode = canvas.ImageFillContain
+	return layout.newTile(info, img, layout.tabFn)
+}
+
+// newTile assembles the Tile widget around content. Caller must be on the UI
+// goroutine.
+func (layout *TileLayout) newTile(info *ImageInfo, img *canvas.Image, tabFn func(t *Tile)) *Tile {
+	t := &Tile{
+		Viewer:  layout.viewer,
+		layout:  layout,
+		Info:    info,
+		Content: img,
+		tabFn:   tabFn,
+	}
 	if info.Width > 0 && info.Height > 0 {
 		// Use pre-stored original dimensions so placeholder tiles already
 		// carry the correct aspect ratio, avoiding layout reflow on load.
@@ -1292,13 +1322,21 @@ func (layout *TileLayout) newImageTileFromImage(decoded image.Image, info *Image
 		t.width, t.height = 1, 1
 	}
 	t.landscape = t.width > t.height
-	t.Content = img
-	t.tabFn = tabFn
+	layout.syncTileLabels(t)
+	t.ExtendBaseWidget(t)
+	return t
+}
 
-	// Create name label using the entry's display name. When the entry has a
-	// subtitle, the name renders bold with the subtitle below it in normal
-	// weight (e.g. album title over artist).
-	if info.DisplayName != "" {
+// ensureTileLabels creates the name/subtitle Label widgets for a tile on the
+// UI goroutine. Labels are created lazily (when filenames are shown) instead
+// of for every hidden placeholder/thumbnail tile.
+func (layout *TileLayout) ensureTileLabels(t *Tile) {
+	if t == nil || t.Info == nil {
+		return
+	}
+	info := t.Info
+	changed := false
+	if t.nameLabel == nil && info.DisplayName != "" {
 		lbl := widget.NewLabel(info.DisplayName)
 		lbl.Alignment = fyne.TextAlignCenter
 		lbl.Truncation = fyne.TextTruncateEllipsis
@@ -1309,8 +1347,9 @@ func (layout *TileLayout) newImageTileFromImage(decoded image.Image, info *Image
 			lbl.Hide()
 		}
 		t.nameLabel = lbl
+		changed = true
 	}
-	if info.Subtitle != "" {
+	if t.subLabel == nil && info.Subtitle != "" {
 		sub := widget.NewLabel(info.Subtitle)
 		sub.Alignment = fyne.TextAlignCenter
 		sub.Truncation = fyne.TextTruncateEllipsis
@@ -1318,11 +1357,51 @@ func (layout *TileLayout) newImageTileFromImage(decoded image.Image, info *Image
 			sub.Hide()
 		}
 		t.subLabel = sub
+		changed = true
 	}
+	if t.nameLabel != nil && info.DisplayName != "" && t.nameLabel.Text != info.DisplayName {
+		t.nameLabel.SetText(info.DisplayName)
+	}
+	if t.subLabel != nil && info.Subtitle != "" && t.subLabel.Text != info.Subtitle {
+		t.subLabel.SetText(info.Subtitle)
+	}
+	if changed && t.renderer != nil {
+		t.renderer.rebuildObjects()
+	}
+}
 
-	t.ExtendBaseWidget(t)
+// syncTileLabels keeps a tile's lazily-created labels in step with
+// layout.showLabels and the tile's current ImageInfo. UI goroutine only.
+func (layout *TileLayout) syncTileLabels(t *Tile) {
+	if t == nil {
+		return
+	}
+	if layout.showLabels {
+		layout.ensureTileLabels(t)
+	}
+	for _, lbl := range []*widget.Label{t.nameLabel, t.subLabel} {
+		if lbl == nil {
+			continue
+		}
+		if layout.showLabels {
+			lbl.Show()
+		} else {
+			lbl.Hide()
+		}
+	}
+}
 
-	return t
+// releaseThumbnail drops the tile's decoded bitmap (called on cache eviction
+// on the UI goroutine) so Fyne's renderer cache can no longer retain the RGBA
+// buffer after the tile leaves the cache.
+func (t *Tile) releaseThumbnail() {
+	if t == nil || t.Content == nil {
+		return
+	}
+	t.Content.Image = nil
+	t.Content.Resource = nil
+	t.Content.File = ""
+	t.Content.Refresh()
 }
 
 func (t *Tile) Tapped(_ *fyne.PointEvent) {
@@ -1567,7 +1646,7 @@ type TileRenderer struct {
 
 func (ta *Tile) CreateRenderer() fyne.WidgetRenderer {
 	r := &TileRenderer{tile: ta}
-	r.objects = []fyne.CanvasObject{ta.Content}
+	ta.renderer = r
 	// Tiles with cyclable previews (directories, archives, videos) get a
 	// transparent swipe overlay above the image. Later objects win
 	// hit-testing, so the overlay (not the tile) receives taps/drags and
@@ -1575,25 +1654,34 @@ func (ta *Tile) CreateRenderer() fyne.WidgetRenderer {
 	if ta.swipeOverlay == nil && ta.Info != nil && ta.Info.HasPreviews() {
 		ta.swipeOverlay = newDirSwipeOverlay(ta)
 	}
-	if ta.swipeOverlay != nil {
-		r.objects = append(r.objects, ta.swipeOverlay)
-	}
 	// A plain image tile (no preview swipe overlay) carries a full-tile drag
 	// catcher when the viewer opts into tile dragging on desktop.
 	if ta.dragOverlay == nil && ta.swipeOverlay == nil && ta.Viewer != nil &&
 		ta.Viewer.OnTileDragged != nil && !ta.Viewer.Platform().IsMobile() {
 		ta.dragOverlay = newTileDragOverlay(ta)
 	}
-	if ta.dragOverlay != nil {
-		r.objects = append(r.objects, ta.dragOverlay)
-	}
-	if ta.nameLabel != nil {
-		r.objects = append(r.objects, ta.nameLabel)
-	}
-	if ta.subLabel != nil {
-		r.objects = append(r.objects, ta.subLabel)
-	}
+	r.rebuildObjects()
 	return r
+}
+
+// rebuildObjects refreshes the renderer's object list after lazily-created
+// labels or overlays are attached to the tile. UI goroutine only.
+func (r *TileRenderer) rebuildObjects() {
+	objs := make([]fyne.CanvasObject, 0, 5)
+	objs = append(objs, r.tile.Content)
+	if r.tile.swipeOverlay != nil {
+		objs = append(objs, r.tile.swipeOverlay)
+	}
+	if r.tile.dragOverlay != nil {
+		objs = append(objs, r.tile.dragOverlay)
+	}
+	if r.tile.nameLabel != nil {
+		objs = append(objs, r.tile.nameLabel)
+	}
+	if r.tile.subLabel != nil {
+		objs = append(objs, r.tile.subLabel)
+	}
+	r.objects = objs
 }
 
 func (r *TileRenderer) Layout(size fyne.Size) {

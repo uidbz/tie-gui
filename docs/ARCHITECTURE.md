@@ -141,7 +141,7 @@ for each row:
 **Key insight:** Row height is determined by the sum of aspect ratios of tiles in that row. This ensures all tiles in a row have the same height while maintaining their aspect ratios.
 
 **Thumbnail Loading:**
-- Placeholder tiles created immediately (loading.png, decoded once per page)
+- Placeholder tiles created immediately (shared rasterized SVG placeholder)
 - ImageInfo instances sent to `imagesToLoad` channel
 - Worker pool (default 8 goroutines) drains channel
 - Each worker: calls GetThumbnail → NewImageTile → forwards to `results` channel
@@ -526,7 +526,7 @@ go func() {
 ### Philosophy
 
 **Gallery library:** Degrade gracefully
-- Failed thumbnail → show placeholder (loading.png)
+- Failed thumbnail → show placeholder (shared SVG placeholder)
 - Failed image decode → show placeholder
 - Failed layout → use minimum size
 - Never crash on bad content

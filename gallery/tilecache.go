@@ -24,12 +24,28 @@ func newTileCache(maxSize int) *tileCache {
 }
 
 // get retrieves a tile by path, returning (tile, true) if present or (nil, false)
-// if absent. Access does not update LRU position (insertion-order LRU, not access-order).
+// if absent. Access updates the LRU position so tiles on the visible page are
+// not evicted in favour of older pages.
 func (c *tileCache) get(path string) (*Tile, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t, ok := c.entries[path]
+	if ok {
+		c.touchLocked(path)
+	}
 	return t, ok
+}
+
+// touchLocked moves path to the most-recently-used end of order.
+func (c *tileCache) touchLocked(path string) {
+	for i, p := range c.order {
+		if p == path {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			c.order = append(c.order, path)
+			return
+		}
+	}
+	c.order = append(c.order, path)
 }
 
 // put stores a tile in the cache and evicts old entries if the cache exceeds maxSize.
@@ -37,8 +53,9 @@ func (c *tileCache) put(path string, tile *Tile) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// If already present, don't add it again (preserves original insertion order).
+	// If already present, just refresh its LRU position.
 	if _, ok := c.entries[path]; ok {
+		c.touchLocked(path)
 		return
 	}
 
@@ -63,6 +80,9 @@ func (c *tileCache) evictLocked(keep string) {
 			continue
 		}
 		c.order = c.order[1:]
+		if evicted := c.entries[oldest]; evicted != nil {
+			evicted.releaseThumbnail()
+		}
 		delete(c.entries, oldest)
 	}
 }
@@ -71,6 +91,11 @@ func (c *tileCache) evictLocked(keep string) {
 func (c *tileCache) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for _, t := range c.entries {
+		if t != nil {
+			t.releaseThumbnail()
+		}
+	}
 	c.entries = make(map[string]*Tile)
 	c.order = nil
 }

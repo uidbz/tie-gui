@@ -216,9 +216,20 @@ func TestShowGalleryRevealsOpenedTile(t *testing.T) {
 	viewer, _ := setupTestGallery(t, dir, 6, fyne.NewSize(650, 500))
 	forceGridLayout(viewer, 650, 460)
 
-	// Open an image on the second page, then come back.
+	// Open an image on the second page, then come back. Wait for the async
+	// load (and its next-image prefetch) so background callbacks don't race
+	// with the placement assertions (the test driver runs fyne.Do inline).
 	target := viewer.imageFiles[9]
 	viewer.ChangeImage(target)
+	waitFor(t, func() bool {
+		return viewer.CurrentImageView != nil && viewer.CurrentImageView.imageLoaded()
+	}, "target image load")
+	waitFor(t, func() bool {
+		viewer.cacheMu.Lock()
+		defer viewer.cacheMu.Unlock()
+		iv := viewer.cache[viewer.imageFiles[10].Path]
+		return iv != nil && iv.imageLoaded()
+	}, "next image prefetch")
 	viewer.showGallery()
 
 	if viewer.currentPage != 1 {
@@ -229,7 +240,9 @@ func TestShowGalleryRevealsOpenedTile(t *testing.T) {
 		t.Fatal("pendingReveal was not consumed by the page placement")
 	}
 	if viewer.scroll.Offset.Y <= 0 {
-		t.Fatalf("scroll offset = %v, want > 0 (tile of opened image revealed)", viewer.scroll.Offset.Y)
+		t.Fatalf("scroll offset = %v, want > 0 (tile of opened image revealed; scrollSize=%v minHeight=%v contentSize=%v gridSize=%v)",
+			viewer.scroll.Offset.Y, viewer.scroll.Size(), viewer.layout.minHeight,
+			viewer.scroll.Content.Size(), viewer.layout.grid.Size())
 	}
 	// The revealed tile must be the opened image (page-relative index 3).
 	tile := viewer.layout.tiles[3]
@@ -465,12 +478,8 @@ func TestThumbnailRetryGivesUp(t *testing.T) {
 	if got := ft.calls[info.Path]; got != want {
 		t.Fatalf("GetThumbnail called %d times, want %d", got, want)
 	}
-	ph, _, err := Decode(bytes.NewReader(loading))
-	if err != nil {
-		t.Fatal(err)
-	}
 	tile := viewer.layout.tiles[0]
-	if b := tile.Content.Image.Bounds(); b != ph.Bounds() {
-		t.Fatalf("tile bounds %v, want the placeholder %v", b, ph.Bounds())
+	if tile.Content.Image != placeholderImage() {
+		t.Fatalf("tile image = %v, want the shared SVG placeholder", tile.Content.Image)
 	}
 }

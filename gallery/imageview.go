@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -162,25 +161,6 @@ func (iv *ImageView) OriginalSize() {
 	iv.changeFn()
 }
 
-// placeholderImage returns the shared loading placeholder bitmap. Decoded
-// once: it is shown while an image loads asynchronously and on decode errors.
-var (
-	loadingImageOnce sync.Once
-	loadingImage     image.Image
-)
-
-func placeholderImage() image.Image {
-	loadingImageOnce.Do(func() {
-		if img, _, err := Decode(bytes.NewReader(loading)); err == nil && img != nil {
-			loadingImage = img
-		}
-		if loadingImage == nil {
-			loadingImage = image.NewRGBA(image.Rect(0, 0, 1, 1))
-		}
-	})
-	return loadingImage
-}
-
 // newPlaceholderImageView builds an ImageView showing the loading placeholder
 // without touching storage or decoding image content. It is cheap enough for
 // the UI goroutine; callers start the actual load off-thread (Gallery does).
@@ -196,7 +176,7 @@ func newPlaceholderImageView(info *ImageInfo, size fyne.Size, hideRegion bool, w
 		touches:         make(map[int]fyne.Position),
 		platform:        platform,
 	}
-	iv.setImage(placeholderImage())
+	iv.setPlaceholder()
 	if info != nil && info.Width > 0 && info.Height > 0 {
 		// Known original dimensions: show them in the title / zoom math while
 		// the real bitmap loads.
@@ -399,7 +379,10 @@ func downscaleForMobileImage(img image.Image, size fyne.Size, platform *Platform
 	}
 	screen := fyne.Max(size.Width, size.Height)
 	if screen <= 0 {
-		return img
+		// The window may not be laid out yet (e.g. opening a startup image):
+		// use a conservative phone-sized viewport rather than decoding and
+		// uploading the full 24MP original.
+		screen = 1024
 	}
 	maxEdge := int(screen * 2)
 	b := img.Bounds()
@@ -418,13 +401,26 @@ func (iv *ImageView) downscaleForMobile(img image.Image) image.Image {
 	return downscaleForMobileImage(img, iv.size, iv.platform)
 }
 
+// setPlaceholder displays the shared greyscale SVG placeholder. The canvas
+// image is updated in place (the renderer caches the object at creation).
+func (iv *ImageView) setPlaceholder() {
+	iv.setImage(placeholderImage())
+	if iv.info != nil && iv.info.Width > 0 && iv.info.Height > 0 {
+		iv.imgWidth, iv.imgHeight = iv.info.Width, iv.info.Height
+	}
+}
+
 // setImage replaces the displayed image and records its dimensions. When a
 // canvas.Image already exists it is updated in place instead of replaced:
 // the widget renderer caches the object at creation, so swapping in a new
 // canvas.Image would leave the old (released/blank) one on screen.
 func (iv *ImageView) setImage(img image.Image) {
 	if iv.fyneImage != nil {
+		iv.fyneImage.Resource = nil
+		iv.fyneImage.File = ""
 		iv.fyneImage.Image = img
+		iv.fyneImage.ScaleMode = canvas.ImageScaleFastest
+		iv.fyneImage.FillMode = canvas.ImageFillContain
 		iv.fyneImage.Refresh()
 	} else {
 		iv.fyneImage = canvas.NewImageFromImage(img)
@@ -442,7 +438,7 @@ func (iv *ImageView) loadOrPlaceholder() {
 	if err := iv.LoadImage(); err != nil {
 		iv.loaded = false
 		iv.loading = false
-		iv.setImage(placeholderImage())
+		iv.setPlaceholder()
 	}
 }
 
@@ -464,6 +460,8 @@ func (iv *ImageView) release() {
 	iv.thumbImage = nil
 	iv.wasDownscaled = false
 	if iv.fyneImage != nil {
+		iv.fyneImage.Resource = nil
+		iv.fyneImage.File = ""
 		iv.fyneImage.Image = nil
 		iv.fyneImage.Refresh()
 	}

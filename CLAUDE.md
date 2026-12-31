@@ -226,24 +226,31 @@ Applied automatically in both main programs after `LoadConfig` if
 `platform.IsMobile()` is true.
 
 ### Image Cleanup
-`showGallery()` releases **all** cached full-size ImageViews and clears the
-ImageView cache when returning to the gallery view to free memory immediately
-(mobile bitmap cache limit is 2, desktop 4; evicted views are released too).
-`ChangeImage` now opens a placeholder ImageView immediately and downloads/
-decodes the photo on a background goroutine (bounded by `imageLoadSem`: 1 on
-mobile, 2 on desktop; mobile skips next-image prefetch), applying the result
-via `fyne.Do` with an atomic load-token staleness guard. This prevents the UI
-from freezing on large originals and keeps peak decode memory bounded;
-`LoadImageToCache` remains the synchronous compatibility API (used by tests).
+`ChangeImage` opens a placeholder ImageView immediately and downloads/decodes
+the photo on a background goroutine (bounded by `imageLoadSem`: 1 on mobile,
+2 on desktop), applying the result via `fyne.Do` with an atomic load-token
+staleness guard. A bounded LRU of decoded ImageViews is kept for fast
+back/forward navigation and across `showGallery()`/gallery changes (5 views on
+mobile, 8 on desktop — current + prefetched next + recent previous pictures;
+evicted views are released). The next image is prefetched on all platforms,
+sequentially after the current load finishes. When loading fails a decode the
+greyscale SVG placeholder is shown. `LoadImageToCache` remains the synchronous
+compatibility API (used by tests).
+
+The placeholder is `gallery/placeholder.svg` (a neutral house icon), rasterized
+once in Go (`oksvg`/`rasterx`) to a shared 400×300 RGBA bitmap used by both
+placeholder tiles and the ImageView — not a Fyne SVG widget per tile, whose
+size-keyed SVG cache would re-rasterize on every repaint of a varied row.
 `setImage` updates the existing `canvas.Image` in place because the widget
 renderer caches the object at creation — replacing it would leave the released
 blank image on screen.
 
 `tieReader.GetReader` deliberately does **not** retain the downloaded original
-bytes (10–25 MB per opened photo); it returns a fresh reader each call. The
-thumbnailer bounds concurrent full-original thumbnail decodes with `genSem`
-(1 mobile, 2 desktop). `ChangeGallery`/`ChangePage` cancel stale thumbnail
-generations (`loadSeq` + `cancelPendingLoads`) instead of calling
+bytes (10–25 MB per opened photo); it returns a fresh reader each call.
+Thumbnail decoding downscales cached thumbnails to `2*TileWidth` (400px on
+mobile) and the thumbnailer bounds concurrent full-original thumbnail decodes
+with `genSem` (1 mobile, 2 desktop). `ChangeGallery`/`ChangePage` cancel stale
+thumbnail generations (`loadSeq` + `cancelPendingLoads`) instead of calling
 `currentlyLoading.Wait()` on the UI thread, which used to freeze the app while
 old thumbnails were still downloading.
 
@@ -289,40 +296,46 @@ giving the correct aspect ratio from the first layout pass.
 
 ### Placeholder tiles and lazy loading
 
-`PlaceTiles` decodes `loading.png` **once** and shares it across placeholder
-tiles for every slot on the current page, **installs** the placeholder tiles
-into `layout.tiles`/`grid.Objects` via `fyne.Do`, and only **then** sends
-each `ImageInfo` to the `imagesToLoad` channel. The install-before-enqueue
-order is load-bearing: a worker result can only exist after an enqueue, so
-the tileUpdater's flush `fyne.Do` is always queued after the install and its
-staleness guard matches the new placeholders. The old order (enqueue first)
-let fast cache-hit flushes run against the previous page's tile list and
-drop the new page's results as "stale", leaving permanent placeholder tiles.
-Overlapping placements are serialized by `placeMu` so the last placement
-wins deterministically.
+`PlaceTiles` queues a `fyne.Do` that builds the placeholder tiles on the UI
+goroutine from the shared rasterized SVG placeholder, **installs** them into
+`layout.tiles`/`grid.Objects`, and only **then** sends each `ImageInfo` to the
+`imagesToLoad` channel. The install-before-enqueue order is load-bearing: a
+worker result can only exist after an enqueue, so the tileUpdater's flush
+`fyne.Do` is always queued after the install and its staleness guard matches
+the new placeholders. Fyne widgets must only be created on the UI goroutine —
+building `Tile`/`canvas.Image`/`Label` objects on the loader workers logged
+"Error in Fyne call thread" and could corrupt the driver's concurrent state on
+Android. Overlapping placements are serialized by `placeMu` so the last
+placement wins deterministically.
 
-`Workers` (default 8 desktop, 4 mobile) goroutines drain the channel, call
-`GetThumbnail` → `NewImageTile`, and forward the real tile to a single
-`tileUpdater` goroutine via the `results` channel. A failed load (network
+`Workers` (default 8 desktop, 4 mobile) goroutines drain the channel and do
+only pure work off the UI thread: `GetThumbnail` then `decodeTileImage`
+(decode, downscale to `2*TileWidth`, convert to `*image.RGBA`), forwarding
+`loadedTile{info, image, seq}` to the `tileUpdater`. A failed load (network
 error, truncated blob, decode failure) is re-queued with a per-item budget
 (`maxTileLoadAttempts` = 3, tracked in `ImageInfo.loadAttempts`, reset by
 `PlaceTiles`) so transient failures don't strand placeholders; after the
-budget the placeholder stays. The updater batches write-backs: one `fyne.Do`
-per flush (every ~120 ms trailing or 32 tiles) swaps tiles into
+budget the placeholder stays (`errNoThumbnail` — e.g. a failed video frame
+extraction — skips retries). The `tileUpdater` batches write-backs: one
+`fyne.Do` per flush (every ~120 ms trailing or 32 tiles) builds the real
+`Tile` widgets on the UI goroutine, caches them, swaps them into
 `layout.tiles`/`grid.Objects` and calls `relayoutGrid()` — replacing the old
 every-20-images `grid.Refresh()` storm that re-uploaded all textures. Stale
-cross-page results are dropped via an `Info`-pointer guard. Decoded
-thumbnails are converted to `*image.RGBA` on the worker so texture upload
-skips the painter's CPU pixel conversion.
+cross-page results are dropped via the sequence and `Info`-pointer guards.
+Name/subtitle labels are created lazily on the UI goroutine only when labels
+are enabled (`ToggleLabels`), updating the renderer's object list in place.
 
 When the current page is not the last page, `PlaceTiles` adds a large
 "Load Next Page ▼" button as the final object in `grid.Objects`. This button
 is 60px tall on desktop (80px on mobile) and styled with high importance for
 easy tapping.
 
-`tileCache *tileCache` holds an LRU in-memory tile cache keyed by path/hash.
-Cache hits skip thumbnail decoding entirely. Cache size is limited to 1500
-tiles on desktop, 300 on mobile.
+`tileCache *tileCache` holds an LRU in-memory tile cache keyed by path/hash
+(access-order: `get`/`put` touch the entry so visible-page tiles aren't
+evicted). Cache hits skip thumbnail decoding entirely. Cache size is limited
+to 1500 tiles on desktop and 150 on mobile; eviction and `clear` release the
+evicted tile's `Content.Image` immediately so Fyne's expiring renderer cache
+cannot retain the RGBA buffer.
 
 ### Thumbnail pipeline
 
@@ -2002,10 +2015,11 @@ Config file locations: `~/.config/imgview/config.toml` (Linux),
   gallery. This keeps `go test -race ./cmd/tie-audio/internal/ui
   ./cmd/tie-fm/...` clean: every async feed (tags, wall, Home, covers, queue
   polls, preview tiles) reports through `fyne.Do`.
-- The next-image prefetch is desktop-only and starts only after the current
-  image finishes loading; it prefetches a strictly later entry
-  (`currentIndex+1 < len(imageFiles)`), resolved on the UI goroutine. (Mobile
-  skips prefetch to avoid two concurrent full-size decodes.)
+- The next-image prefetch runs on all platforms and starts only after the
+  current image finishes loading; it prefetches a strictly later entry
+  (`currentIndex+1 < len(imageFiles)`), resolved on the UI goroutine, so at
+  most one full-size decode runs at a time. The ImageView LRU keeps recent
+  previous pictures (5 mobile / 8 desktop).
 - `LoadGallery` snapshots `layout.offset` (with `imageFiles`) on the UI
   goroutine for the background `placeTiles`; `ChangeGallery`/`ChangePage`
   rewrite it there. tie-audio's `loadTags` drops a fetch superseded by a

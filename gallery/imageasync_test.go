@@ -82,8 +82,8 @@ func TestChangeImageLoadsOffUIThread(t *testing.T) {
 	if viewer.CurrentImageView == nil || viewer.CurrentImageView.imageLoaded() {
 		t.Fatal("image reported loaded before GetReader returned")
 	}
-	if viewer.CurrentImageView.fyneImage == nil || viewer.CurrentImageView.fyneImage.Image == nil {
-		t.Fatal("placeholder bitmap missing while loading")
+	if viewer.CurrentImageView.fyneImage == nil || viewer.CurrentImageView.fyneImage.Image != placeholderImage() {
+		t.Fatal("SVG placeholder bitmap missing while loading")
 	}
 
 	close(br.release)
@@ -95,10 +95,9 @@ func TestChangeImageLoadsOffUIThread(t *testing.T) {
 	}
 }
 
-// Returning to the grid must release every cached full-size bitmap (including
-// a prefetched next view) so browsing many photos doesn't exhaust Android
-// memory.
-func TestShowGalleryReleasesImageViewCache(t *testing.T) {
+// Returning to the grid keeps a bounded LRU of decoded views (previous
+// pictures stay cached), while views beyond the limit are released.
+func TestImageViewCacheRetainsLRU(t *testing.T) {
 	test.NewApp()
 	win := test.NewWindow(nil)
 	config := Config{}
@@ -107,30 +106,45 @@ func TestShowGalleryReleasesImageViewCache(t *testing.T) {
 	config.General.ImagesPerPage = 10
 	viewer := NewGallery(fyne.CurrentApp(), win, config, nil)
 	viewer.Init()
-	viewer.platform = NewPlatformFor(true) // mobile-style cache limit
+	viewer.platform = NewPlatformFor(true) // mobile cache limit (5)
 
 	data := testJPEGBytes(t, 32, 24, color.RGBA{4, 5, 6, 255})
-	r1 := &memReader{path: "one", data: data}
-	r2 := &memReader{path: "two", data: data}
-	viewer.ReadCustom([]CustomReader{r1, r2})
-	viewer.ChangeImage(viewer.imageFiles[0])
-	waitFor(t, func() bool {
-		return viewer.CurrentImageView != nil && viewer.CurrentImageView.imageLoaded()
-	}, "first image load")
-	iv := viewer.CurrentImageView
-	if iv == nil {
-		t.Fatal("no current image view")
+	readers := make([]CustomReader, 0, 7)
+	for i := 0; i < 7; i++ {
+		readers = append(readers, &memReader{path: string(rune('a' + i)), data: data})
 	}
-
+	viewer.ReadCustom(readers)
+	for _, info := range viewer.imageFiles {
+		viewer.LoadImageToCache(info)
+	}
+	limit := viewer.imageViewCacheLimit()
+	viewer.cacheMu.Lock()
+	size := len(viewer.cache)
+	viewer.cacheMu.Unlock()
+	if size != limit {
+		t.Fatalf("cache size = %d, want %d", size, limit)
+	}
+	// The oldest entries were evicted and released; the newest are retained.
+	oldest := viewer.imageFiles[0]
+	newest := viewer.imageFiles[len(viewer.imageFiles)-1]
+	viewer.cacheMu.Lock()
+	oldView := viewer.cache[oldest.Path]
+	newView := viewer.cache[newest.Path]
+	viewer.cacheMu.Unlock()
+	if oldView != nil {
+		t.Fatal("oldest image view was not evicted")
+	}
+	if newView == nil || !newView.imageLoaded() {
+		t.Fatal("newest image view not retained/loaded in cache")
+	}
+	// Returning to the grid keeps the cached pictures.
+	viewer.ChangeImage(newest)
 	viewer.showGallery()
 	viewer.cacheMu.Lock()
-	n := len(viewer.cache)
+	stillCached := viewer.cache[newest.Path] != nil
 	viewer.cacheMu.Unlock()
-	if n != 0 {
-		t.Fatalf("ImageView cache still holds %d views after showGallery", n)
-	}
-	if iv.imageLoaded() || iv.fyneImage.Image != nil {
-		t.Fatal("current ImageView bitmap was not released on returning to grid")
+	if !stillCached || !newView.imageLoaded() {
+		t.Fatal("showGallery discarded cached ImageViews")
 	}
 }
 
@@ -205,4 +219,46 @@ func (b *blockingThumbnailer) GetThumbnail(*ImageInfo) (io.ReadSeeker, error) {
 		return nil, errors.New("no thumbnail")
 	}
 	return bytes.NewReader(b.jpeg), nil
+}
+
+// Mobile keeps prefetching the next image and retains previous pictures in
+// its bounded ImageView LRU across showGallery.
+func TestMobilePrefetchesNextAndKeepsPrevious(t *testing.T) {
+	test.NewApp()
+	win := test.NewWindow(nil)
+	config := Config{}
+	config.General.TileWidth = 300
+	config.General.TileGap = 5
+	config.General.ImagesPerPage = 10
+	viewer := NewGallery(fyne.CurrentApp(), win, config, nil)
+	viewer.Init()
+	viewer.platform = NewPlatformFor(true) // mobile: cache limit 5
+
+	data := testJPEGBytes(t, 32, 24, color.RGBA{9, 8, 7, 255})
+	r1 := &memReader{path: "one", data: data}
+	r2 := &memReader{path: "two", data: data}
+	viewer.ReadCustom([]CustomReader{r1, r2})
+	viewer.ChangeImage(viewer.imageFiles[0])
+	waitFor(t, func() bool {
+		return viewer.CurrentImageView != nil && viewer.CurrentImageView.imageLoaded()
+	}, "first image load")
+	// The next image is prefetched after the current load completes (mobile too).
+	waitFor(t, func() bool {
+		viewer.cacheMu.Lock()
+		iv := viewer.cache["two"]
+		viewer.cacheMu.Unlock()
+		return iv != nil && iv.imageLoaded()
+	}, "next image prefetch")
+
+	viewer.showGallery()
+	viewer.cacheMu.Lock()
+	prev := viewer.cache["one"]
+	next := viewer.cache["two"]
+	viewer.cacheMu.Unlock()
+	if prev == nil || !prev.imageLoaded() {
+		t.Fatal("previous picture was dropped from the cache on showGallery")
+	}
+	if next == nil || !next.imageLoaded() {
+		t.Fatal("prefetched next picture was not retained")
+	}
 }
