@@ -85,11 +85,13 @@ func tieFileHost(tc *client.TieClient) client.FileHost {
 }
 
 type tieReader struct {
-	seeker io.ReadSeeker
-	data   []byte
-	host   client.FileHost
-	client *http.Client
-	hash   string
+	host client.FileHost
+	// clientMu guards the lazily-created HTTP client: thumbnail workers and
+	// the asynchronous single-image loader can call GetReader concurrently on
+	// the same reader.
+	clientMu sync.Mutex
+	client   *http.Client
+	hash     string
 	// thumbMu guards thumbHash and dimensions: tile loader workers write
 	// them via SetThumbCache while a new gallery's fetch (and the tree's
 	// shared reader cache) can read them concurrently.
@@ -232,33 +234,41 @@ func (t *tieReader) DisplayName() string {
 }
 
 func (t *tieReader) httpClient() *http.Client {
+	t.clientMu.Lock()
+	defer t.clientMu.Unlock()
 	if t.client == nil {
 		t.client = client.HTTPClientFor(t.host)
 	}
 	return t.client
 }
 
+// GetReader downloads the blob fresh and returns an independent reader. It
+// intentionally does not cache the full original bytes in the reader: tieReader
+// instances live in the gallery's ImageInfo list for the whole query, so
+// caching a 10-25 MB JPEG per opened photo retained hundreds of MB (and froze
+// Android after browsing a few images). Fresh readers also make concurrent
+// thumbnail/image loads on one tieReader safe.
 func (t *tieReader) GetReader() (io.ReadSeeker, error) {
-	var err error
-	var r io.Reader
-	if t.seeker == nil {
-		if t.blobs != nil {
-			// Offline mirror: the pinned blob is on disk; nothing to fetch.
-			data, berr := t.blobs.ReadAll(t.hash)
-			if berr != nil {
-				return nil, fmt.Errorf("blob not available offline: %w", berr)
-			}
-			return bytes.NewReader(data), nil
+	if t.blobs != nil {
+		// Offline mirror: the pinned blob is on disk; nothing to fetch.
+		data, err := t.blobs.ReadAll(t.hash)
+		if err != nil {
+			return nil, fmt.Errorf("blob not available offline: %w", err)
 		}
-		r, err = getlib.ReadFile(t.httpClient(), t.host.URL, t.hash)
-		if err == nil {
-			t.data, err = io.ReadAll(r)
-			if err == nil {
-				t.seeker = bytes.NewReader(t.data)
-			}
-		}
+		return bytes.NewReader(data), nil
 	}
-	return t.seeker, err
+	r, err := getlib.ReadFile(t.httpClient(), t.host.URL, t.hash)
+	if err != nil {
+		return nil, err
+	}
+	if c, ok := r.(io.Closer); ok {
+		defer c.Close()
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.NewReader(data), nil
 }
 
 // tieDirReader is the gallery entry for a tagged tie directory (tie-type
@@ -445,7 +455,8 @@ type archiveMemberReader struct {
 	archiveHash string
 	data        []byte // the whole archive blob, shared between members
 	member      archivelib.Member
-	seeker      io.ReadSeeker
+	mu          sync.Mutex
+	memberData  []byte // this member's decompressed bytes, extracted once
 }
 
 func (a *archiveMemberReader) Path() string { return a.archiveHash + "/" + a.member.Name }
@@ -453,7 +464,9 @@ func (a *archiveMemberReader) Path() string { return a.archiveHash + "/" + a.mem
 func (a *archiveMemberReader) DisplayName() string { return filepath.Base(a.member.Name) }
 
 func (a *archiveMemberReader) GetReader() (io.ReadSeeker, error) {
-	if a.seeker == nil {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.memberData == nil {
 		rc, err := archivelib.Open(bytes.NewReader(a.data), a.member.Name)
 		if err != nil {
 			return nil, err
@@ -463,9 +476,10 @@ func (a *archiveMemberReader) GetReader() (io.ReadSeeker, error) {
 		if err != nil {
 			return nil, err
 		}
-		a.seeker = bytes.NewReader(b)
+		a.memberData = b
 	}
-	return a.seeker, nil
+	// Return a fresh reader so concurrent callers never share a seek cursor.
+	return bytes.NewReader(a.memberData), nil
 }
 
 // browseTieArchive fetches an archive blob and replaces the gallery with its

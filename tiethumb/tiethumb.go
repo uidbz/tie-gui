@@ -21,6 +21,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/uidbz/tie/client"
 	"github.com/uidbz/tie/io/getlib"
@@ -68,6 +69,31 @@ type Thumbnailer struct {
 	// usable previews). Nil leaves the generic path to error out, which the
 	// gallery treats as "keep the placeholder".
 	fallback func(info *gallery.ImageInfo) (io.ReadSeeker, error)
+
+	// genSem bounds simultaneous full-original downloads + decodes when
+	// generating a missing thumbnail. Each decode of a 24MP phone photo costs
+	// tens of MB; on Android running several concurrently (plus an opened
+	// image) exhausted memory and froze the app. Initialized lazily because
+	// Thumbnailers may be built as struct literals in tests.
+	genSemOnce sync.Once
+	genSem     chan struct{}
+}
+
+// acquireGenerateSlot blocks until a thumbnail-generation decode slot is free
+// (1 on mobile, 2 on desktop) and returns its release func.
+func (t *Thumbnailer) acquireGenerateSlot() func() {
+	t.genSemOnce.Do(func() {
+		if t.genSem != nil {
+			return // initialized by New on the main goroutine
+		}
+		n := 2
+		if gallery.NewPlatform().IsMobile() {
+			n = 1
+		}
+		t.genSem = make(chan struct{}, n)
+	})
+	t.genSem <- struct{}{}
+	return func() { <-t.genSem }
 }
 
 // New returns a Thumbnailer caching thumbnails on a tie filehost. tie and
@@ -76,7 +102,17 @@ type Thumbnailer struct {
 // client bound), in which case lookups and uploads are skipped. fallback is
 // optional (see the struct doc).
 func New(tie func() *client.TieClient, host func() client.FileHost, tileWidth int, fallback func(info *gallery.ImageInfo) (io.ReadSeeker, error)) *Thumbnailer {
-	return &Thumbnailer{tie: tie, host: host, tileWidth: tileWidth, fallback: fallback}
+	n := 2
+	if gallery.NewPlatform().IsMobile() {
+		n = 1
+	}
+	return &Thumbnailer{
+		tie:       tie,
+		host:      host,
+		tileWidth: tileWidth,
+		fallback:  fallback,
+		genSem:    make(chan struct{}, n),
+	}
 }
 
 // SetLocalBlobs binds the offline blob store resolver: f returns the store
@@ -125,6 +161,12 @@ func (t *Thumbnailer) GetThumbnail(info *gallery.ImageInfo) (io.ReadSeeker, erro
 			return rs, nil
 		}
 	}
+
+	// Generating a missing thumbnail decodes the full-resolution original.
+	// Serialize that expensive path (bounded concurrency) so a page of
+	// uncached images cannot run several 24MP decodes at once.
+	releaseSlot := t.acquireGenerateSlot()
+	defer releaseSlot()
 
 	reader, err := info.GetReader()
 	if err != nil {

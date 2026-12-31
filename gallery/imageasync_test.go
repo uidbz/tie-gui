@@ -1,0 +1,208 @@
+package gallery
+
+import (
+	"bytes"
+	"errors"
+	"image/color"
+	"io"
+	"sync"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+)
+
+// blockingReader is a CustomReader whose GetReader blocks until release is
+// closed, letting tests observe the loading placeholder state and assert that
+// the UI-thread entry points do not wait for storage/decode.
+type blockingReader struct {
+	path    string
+	data    []byte
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newBlockingReader(path string, data []byte) *blockingReader {
+	return &blockingReader{
+		path:    path,
+		data:    data,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (b *blockingReader) GetReader() (io.ReadSeeker, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return bytes.NewReader(b.data), nil
+}
+
+func (b *blockingReader) Path() string { return b.path }
+
+// ChangeImage must return immediately with a placeholder view even when the
+// image's bytes are still downloading/decoding, and then show the decoded
+// bitmap once the background load lands.
+func TestChangeImageLoadsOffUIThread(t *testing.T) {
+	test.NewApp()
+	win := test.NewWindow(nil)
+	config := Config{}
+	config.General.TileWidth = 300
+	config.General.TileGap = 5
+	config.General.ImagesPerPage = 10
+	viewer := NewGallery(fyne.CurrentApp(), win, config, nil)
+	viewer.Init()
+
+	br := newBlockingReader("slow", testJPEGBytes(t, 64, 48, color.RGBA{1, 2, 3, 255}))
+	info := NewImageInfoCustomReader(0, br)
+	info.Path = br.path
+	viewer.imageFiles = []*ImageInfo{info}
+	viewer.ReadCustom([]CustomReader{br})
+	viewer.imageFiles[0].order = 0
+
+	done := make(chan struct{})
+	go func() {
+		viewer.ChangeImage(viewer.imageFiles[0])
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ChangeImage blocked on image download/decode (freezes the UI)")
+	}
+	select {
+	case <-br.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background image load never started")
+	}
+	if !viewer.ImageViewActive() {
+		t.Fatal("image view not active while image is loading")
+	}
+	if viewer.CurrentImageView == nil || viewer.CurrentImageView.imageLoaded() {
+		t.Fatal("image reported loaded before GetReader returned")
+	}
+	if viewer.CurrentImageView.fyneImage == nil || viewer.CurrentImageView.fyneImage.Image == nil {
+		t.Fatal("placeholder bitmap missing while loading")
+	}
+
+	close(br.release)
+	waitFor(t, func() bool {
+		return viewer.CurrentImageView != nil && viewer.CurrentImageView.imageLoaded()
+	}, "background image load to complete")
+	if b := viewer.CurrentImageView.fyneImage.Image.Bounds(); b.Dx() != 64 || b.Dy() != 48 {
+		t.Fatalf("loaded bitmap bounds = %v, want 64x48", b)
+	}
+}
+
+// Returning to the grid must release every cached full-size bitmap (including
+// a prefetched next view) so browsing many photos doesn't exhaust Android
+// memory.
+func TestShowGalleryReleasesImageViewCache(t *testing.T) {
+	test.NewApp()
+	win := test.NewWindow(nil)
+	config := Config{}
+	config.General.TileWidth = 300
+	config.General.TileGap = 5
+	config.General.ImagesPerPage = 10
+	viewer := NewGallery(fyne.CurrentApp(), win, config, nil)
+	viewer.Init()
+	viewer.platform = NewPlatformFor(true) // mobile-style cache limit
+
+	data := testJPEGBytes(t, 32, 24, color.RGBA{4, 5, 6, 255})
+	r1 := &memReader{path: "one", data: data}
+	r2 := &memReader{path: "two", data: data}
+	viewer.ReadCustom([]CustomReader{r1, r2})
+	viewer.ChangeImage(viewer.imageFiles[0])
+	waitFor(t, func() bool {
+		return viewer.CurrentImageView != nil && viewer.CurrentImageView.imageLoaded()
+	}, "first image load")
+	iv := viewer.CurrentImageView
+	if iv == nil {
+		t.Fatal("no current image view")
+	}
+
+	viewer.showGallery()
+	viewer.cacheMu.Lock()
+	n := len(viewer.cache)
+	viewer.cacheMu.Unlock()
+	if n != 0 {
+		t.Fatalf("ImageView cache still holds %d views after showGallery", n)
+	}
+	if iv.imageLoaded() || iv.fyneImage.Image != nil {
+		t.Fatal("current ImageView bitmap was not released on returning to grid")
+	}
+}
+
+// A page change must not wait on in-flight thumbnail workers (which may be
+// blocked on slow network I/O): stale loads are cancelled by generation and
+// their results dropped instead.
+func TestChangePageDoesNotWaitForThumbnailWorkers(t *testing.T) {
+	test.NewApp()
+	win := test.NewWindow(nil)
+	config := Config{}
+	config.General.TileWidth = 300
+	config.General.TileGap = 5
+	config.General.Workers = 2
+	config.General.ImagesPerPage = 1
+	config.General.ThumbnailDir = t.TempDir()
+
+	slow := &blockingThumbnailer{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		jpeg:    testJPEGBytes(t, 40, 30, color.RGBA{7, 8, 9, 255}),
+	}
+	viewer := NewGallery(fyne.CurrentApp(), win, config, nil)
+	viewer.Thumbnailer = slow
+	viewer.Init()
+	viewer.ReadCustom([]CustomReader{
+		&memReader{path: "a", data: []byte("a")},
+		&memReader{path: "b", data: []byte("b")},
+	})
+	win.SetContent(viewer.Content)
+	win.Resize(fyne.NewSize(800, 600))
+	viewer.LoadGallery()
+	viewer.CreateView()
+	win.SetContent(viewer.Content)
+
+	select {
+	case <-slow.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("thumbnail worker never started")
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(slow.release) }) }
+	defer release()
+
+	done := make(chan struct{})
+	go func() {
+		viewer.ChangePage(1)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ChangePage blocked waiting for an in-flight thumbnail download")
+	}
+	if viewer.currentPage != 1 {
+		t.Fatalf("currentPage = %d, want 1", viewer.currentPage)
+	}
+	release()
+	settleLayout(viewer)
+}
+
+type blockingThumbnailer struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	jpeg    []byte
+}
+
+func (b *blockingThumbnailer) GetThumbnail(*ImageInfo) (io.ReadSeeker, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	if len(b.jpeg) == 0 {
+		return nil, errors.New("no thumbnail")
+	}
+	return bytes.NewReader(b.jpeg), nil
+}

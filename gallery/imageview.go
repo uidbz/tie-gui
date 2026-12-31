@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -77,6 +79,13 @@ type ImageView struct {
 	fullImage     image.Image
 	wasDownscaled bool
 	loadingFull   bool
+
+	// Asynchronous initial-load state (UI goroutine). loadToken changes when
+	// the view is released or re-targeted so a late background decode is
+	// dropped; loaded distinguishes a real image from the loading placeholder.
+	loadToken atomic.Uint64
+	loading   bool
+	loaded    bool
 }
 
 type Hotkey struct {
@@ -153,7 +162,29 @@ func (iv *ImageView) OriginalSize() {
 	iv.changeFn()
 }
 
-func NewImageView(info *ImageInfo, size fyne.Size, hideRegion bool, w fyne.Window, focusFunc func(fyne.Focusable), platform *Platform) *ImageView {
+// placeholderImage returns the shared loading placeholder bitmap. Decoded
+// once: it is shown while an image loads asynchronously and on decode errors.
+var (
+	loadingImageOnce sync.Once
+	loadingImage     image.Image
+)
+
+func placeholderImage() image.Image {
+	loadingImageOnce.Do(func() {
+		if img, _, err := Decode(bytes.NewReader(loading)); err == nil && img != nil {
+			loadingImage = img
+		}
+		if loadingImage == nil {
+			loadingImage = image.NewRGBA(image.Rect(0, 0, 1, 1))
+		}
+	})
+	return loadingImage
+}
+
+// newPlaceholderImageView builds an ImageView showing the loading placeholder
+// without touching storage or decoding image content. It is cheap enough for
+// the UI goroutine; callers start the actual load off-thread (Gallery does).
+func newPlaceholderImageView(info *ImageInfo, size fyne.Size, hideRegion bool, w fyne.Window, focusFunc func(fyne.Focusable), platform *Platform) *ImageView {
 	iv := &ImageView{
 		focus:           focusFunc,
 		zoom:            2,
@@ -165,23 +196,28 @@ func NewImageView(info *ImageInfo, size fyne.Size, hideRegion bool, w fyne.Windo
 		touches:         make(map[int]fyne.Position),
 		platform:        platform,
 	}
-	// A failed decode leaves fyneImage nil and the renderer's Layout would
-	// panic on fyneImage.Resize; loadOrPlaceholder keeps the view usable.
-	iv.loadOrPlaceholder()
+	iv.setImage(placeholderImage())
+	if info != nil && info.Width > 0 && info.Height > 0 {
+		// Known original dimensions: show them in the title / zoom math while
+		// the real bitmap loads.
+		iv.imgWidth, iv.imgHeight = info.Width, info.Height
+	}
 	iv.refreshBilinear.Stop()
-	// go func() {
-	// 	for {
-	// 		<-iv.refreshBilinear.C
-	// 		iv.fyneImage.ScaleMode = canvas.ImageScaleSmooth
-	// 		iv.fyneImage.Refresh()
-	// 	}
-	// }()
-
 	if !hideRegion {
 		iv.region = NewRegion(color.Black, iv)
 	}
 	iv.ExtendBaseWidget(iv)
+	return iv
+}
 
+// NewImageView creates an ImageView and loads its image synchronously. The
+// gallery's own ChangeImage path uses newPlaceholderImageView plus an
+// off-thread load instead, so opening a large image never blocks the UI.
+func NewImageView(info *ImageInfo, size fyne.Size, hideRegion bool, w fyne.Window, focusFunc func(fyne.Focusable), platform *Platform) *ImageView {
+	iv := newPlaceholderImageView(info, size, hideRegion, w, focusFunc, platform)
+	// A failed decode leaves the placeholder in place so the renderer's Layout
+	// always has a non-nil canvas.Image to resize.
+	iv.loadOrPlaceholder()
 	return iv
 }
 
@@ -220,32 +256,68 @@ func (img *ImageInfo) GetReader() (io.ReadSeeker, error) {
 	}
 }
 
-func (iv *ImageView) LoadImage() error {
-	reader, err := iv.info.GetReader()
+// loadedImageData is the decoded, UI-ready result of an image load. It is
+// built entirely on a background goroutine; only the pointer is handed to the
+// UI goroutine for applyLoadedImage.
+type loadedImageData struct {
+	display       image.Image
+	format        string
+	width, height int
+	wasDownscaled bool
+}
+
+// prepareImageData reads and decodes info for a viewport, returning
+// upload-ready RGBA pixels (downscaled on mobile). It performs all storage and
+// CPU work and never touches an ImageView or other UI state.
+func prepareImageData(info *ImageInfo, viewport fyne.Size, platform *Platform) (*loadedImageData, error) {
+	reader, err := info.GetReader()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	img, format, err2 := Decode(reader)
-	if err2 != nil {
-		return err2
+	img, format, err := Decode(reader)
+	if err != nil {
+		return nil, err
 	}
-	iv.format = format
-	// Upload-ready pixels: the GL painter uploads *image.RGBA directly but
-	// converts every other type (YCbCr from JPEG, NRGBA from imaging.Fit) with
-	// a full-bitmap draw.Draw on the UI thread each time the texture is
-	// (re)created. Convert once here instead.
-	display := toRGBA(iv.downscaleForMobile(img))
-	iv.setImage(display)
+	display := toRGBA(downscaleForMobileImage(img, viewport, platform))
+	d := &loadedImageData{
+		display: display,
+		format:  format,
+		width:   img.Bounds().Dx(),
+		height:  img.Bounds().Dy(),
+	}
+	if platform != nil && platform.ShouldDownscaleImages() {
+		d.wasDownscaled = display.Bounds().Dx() < img.Bounds().Dx()
+	}
+	return d, nil
+}
+
+// applyLoadedImage installs a prepared bitmap and its true dimensions on the
+// UI goroutine.
+func (iv *ImageView) applyLoadedImage(d *loadedImageData) {
+	if d == nil || d.display == nil {
+		return
+	}
+	iv.format = d.format
+	iv.setImage(d.display)
 	// setImage recorded the (possibly downscaled) display dimensions; keep the
 	// TRUE original dimensions for correct zoom math and the progressive-quality
 	// threshold.
-	iv.imgWidth = img.Bounds().Dx()
-	iv.imgHeight = img.Bounds().Dy()
-	if iv.platform.ShouldDownscaleImages() {
-		iv.thumbImage = display
-		iv.wasDownscaled = display.Bounds().Dx() < img.Bounds().Dx()
+	iv.imgWidth = d.width
+	iv.imgHeight = d.height
+	if iv.platform != nil && iv.platform.ShouldDownscaleImages() {
+		iv.thumbImage = d.display
+		iv.wasDownscaled = d.wasDownscaled
 	}
+	iv.loaded = true
+	iv.loading = false
+}
 
+func (iv *ImageView) LoadImage() error {
+	d, err := prepareImageData(iv.info, iv.size, iv.platform)
+	if err != nil {
+		return err
+	}
+	iv.applyLoadedImage(d)
 	return nil
 }
 
@@ -321,11 +393,11 @@ func (iv *ImageView) decodeFullImage() image.Image {
 // texture a few MB; applyZoomQuality swaps in the full decode once the user
 // actually zooms past that. Desktop (and any non-decoded case) is left
 // untouched.
-func (iv *ImageView) downscaleForMobile(img image.Image) image.Image {
-	if !iv.platform.ShouldDownscaleImages() {
+func downscaleForMobileImage(img image.Image, size fyne.Size, platform *Platform) image.Image {
+	if platform == nil || !platform.ShouldDownscaleImages() {
 		return img
 	}
-	screen := fyne.Max(iv.size.Width, iv.size.Height)
+	screen := fyne.Max(size.Width, size.Height)
 	if screen <= 0 {
 		return img
 	}
@@ -340,6 +412,10 @@ func (iv *ImageView) downscaleForMobile(img image.Image) image.Image {
 	}
 	// imaging.Fit scales to fit within maxEdge x maxEdge, preserving aspect ratio.
 	return imaging.Fit(img, maxEdge, maxEdge, imaging.Linear)
+}
+
+func (iv *ImageView) downscaleForMobile(img image.Image) image.Image {
+	return downscaleForMobileImage(img, iv.size, iv.platform)
 }
 
 // setImage replaces the displayed image and records its dimensions. When a
@@ -359,14 +435,37 @@ func (iv *ImageView) setImage(img image.Image) {
 	iv.imgHeight = img.Bounds().Max.Y
 }
 
-// loadOrPlaceholder loads the view's image, falling back to the loading
-// placeholder on decode failure so fyneImage is never nil (the renderer's
-// Layout would panic on a nil image).
+// loadOrPlaceholder loads the view's image synchronously, falling back to the
+// loading placeholder on decode failure so fyneImage is never nil (the
+// renderer's Layout would panic on a nil image).
 func (iv *ImageView) loadOrPlaceholder() {
 	if err := iv.LoadImage(); err != nil {
-		if img, _, perr := Decode(bytes.NewReader(loading)); perr == nil {
-			iv.setImage(img)
-		}
+		iv.loaded = false
+		iv.loading = false
+		iv.setImage(placeholderImage())
+	}
+}
+
+// imageLoaded reports whether a real bitmap is currently installed (not a
+// placeholder or a released blank canvas).
+func (iv *ImageView) imageLoaded() bool {
+	return iv.loaded && iv.fyneImage != nil && iv.fyneImage.Image != nil
+}
+
+// release drops the view's bitmaps and invalidates any in-flight load. Used
+// when returning to the grid or evicting the view from the bounded cache, so
+// decoded RGBA buffers do not accumulate across opened images on mobile.
+func (iv *ImageView) release() {
+	iv.loadToken.Add(1)
+	iv.loading = false
+	iv.loaded = false
+	iv.loadingFull = false
+	iv.fullImage = nil
+	iv.thumbImage = nil
+	iv.wasDownscaled = false
+	if iv.fyneImage != nil {
+		iv.fyneImage.Image = nil
+		iv.fyneImage.Refresh()
 	}
 }
 

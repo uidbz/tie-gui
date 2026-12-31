@@ -226,12 +226,26 @@ Applied automatically in both main programs after `LoadConfig` if
 `platform.IsMobile()` is true.
 
 ### Image Cleanup
-`showGallery()` releases full-size images (`fyneImage.Image = nil`) when
-returning to the gallery view to free memory immediately.
-`LoadImageToCache` detects a released cached view on its next hit and
-reloads it (`loadOrPlaceholder`); `setImage` updates the existing
-`canvas.Image` in place because the widget renderer caches the object at
-creation — replacing it would leave the released blank image on screen.
+`showGallery()` releases **all** cached full-size ImageViews and clears the
+ImageView cache when returning to the gallery view to free memory immediately
+(mobile bitmap cache limit is 2, desktop 4; evicted views are released too).
+`ChangeImage` now opens a placeholder ImageView immediately and downloads/
+decodes the photo on a background goroutine (bounded by `imageLoadSem`: 1 on
+mobile, 2 on desktop; mobile skips next-image prefetch), applying the result
+via `fyne.Do` with an atomic load-token staleness guard. This prevents the UI
+from freezing on large originals and keeps peak decode memory bounded;
+`LoadImageToCache` remains the synchronous compatibility API (used by tests).
+`setImage` updates the existing `canvas.Image` in place because the widget
+renderer caches the object at creation — replacing it would leave the released
+blank image on screen.
+
+`tieReader.GetReader` deliberately does **not** retain the downloaded original
+bytes (10–25 MB per opened photo); it returns a fresh reader each call. The
+thumbnailer bounds concurrent full-original thumbnail decodes with `genSem`
+(1 mobile, 2 desktop). `ChangeGallery`/`ChangePage` cancel stale thumbnail
+generations (`loadSeq` + `cancelPendingLoads`) instead of calling
+`currentlyLoading.Wait()` on the UI thread, which used to freeze the app while
+old thumbnails were still downloading.
 
 ---
 
@@ -1956,8 +1970,11 @@ Config file locations: `~/.config/imgview/config.toml` (Linux),
   are only read/written inside `fyne.Do` blocks, so no mutex is needed.
 - Network calls (`tc.Get`, `tc.Query`, `CoTagsForQueryExcludingInput`,
   `getlib.ReadFile`) must run in goroutines, never on the UI goroutine.
-- `Gallery.cache` is guarded by `cacheMu`: `LoadImageToCache` runs both on
-  the UI goroutine (ChangeImage) and on background prefetch goroutines.
+- `Gallery.cache` is guarded by `cacheMu` and managed on the UI goroutine:
+  `ChangeImage`/`warmNextImage` create placeholder ImageViews on the UI and
+  start off-thread loads; no background prefetch goroutine touches the cache
+  or creates Fyne widgets. `ChangeImage`'s async image load applies its result
+  through `fyne.Do` and drops stale results via the view's atomic `loadToken`.
 - `layout.placement` (a `sync.WaitGroup`) tracks a running `PlaceTiles` so
   tests can await page placement deterministically (with the test driver's
   inline `fyne.Do`, `Wait` covers the whole placement); production code
@@ -1985,11 +2002,10 @@ Config file locations: `~/.config/imgview/config.toml` (Linux),
   gallery. This keeps `go test -race ./cmd/tie-audio/internal/ui
   ./cmd/tie-fm/...` clean: every async feed (tags, wall, Home, covers, queue
   polls, preview tiles) reports through `fyne.Do`.
-- `ChangeImage` prefetches only a **strictly later** entry
-  (`currentIndex+1 < len(imageFiles)`), resolved on the UI goroutine:
-  `NextImage` clamps to the last entry, so at the end of a list it returned
-  the open image, and re-entering `LoadImageToCache` on it from the prefetch
-  goroutine raced `showGallery` releasing that view's bitmap.
+- The next-image prefetch is desktop-only and starts only after the current
+  image finishes loading; it prefetches a strictly later entry
+  (`currentIndex+1 < len(imageFiles)`), resolved on the UI goroutine. (Mobile
+  skips prefetch to avoid two concurrent full-size decodes.)
 - `LoadGallery` snapshots `layout.offset` (with `imageFiles`) on the UI
   goroutine for the background `placeTiles`; `ChangeGallery`/`ChangePage`
   rewrite it there. tie-audio's `loadTags` drops a fetch superseded by a

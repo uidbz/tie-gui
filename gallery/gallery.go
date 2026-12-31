@@ -136,6 +136,8 @@ type Gallery struct {
 	// ChangeImage) and on background prefetch goroutines concurrently.
 	cacheMu           sync.Mutex
 	cache             map[string]*ImageView
+	cacheOrder        []string      // LRU order for cache (oldest first); guarded by cacheMu
+	imageLoadSem      chan struct{} // bounds concurrent full-image decodes (lazy; UI thread)
 	scroll            *container.Scroll
 	savedScrollOffset fyne.Position
 	hotkeys           []Hotkey
@@ -730,14 +732,11 @@ func (viewer *Gallery) RemoveItem(info *ImageInfo) {
 }
 
 func (viewer *Gallery) ChangeGallery() {
-	// empty channel before changing page, then wait for workers to finish.
-	// Each drained item was Add()ed in PlaceTiles, so it must be Done here
-	// (workers never see it).
-	for len(viewer.layout.imagesToLoad) > 0 {
-		<-viewer.layout.imagesToLoad
-		viewer.layout.currentlyLoading.Done()
-	}
-	viewer.layout.currentlyLoading.Wait()
+	// Cancel queued/stale thumbnail work for the old page without waiting for
+	// in-flight network fetches: this runs on the UI goroutine, and waiting on
+	// workers there froze the app for seconds while old thumbnails downloaded.
+	viewer.layout.cancelPendingLoads()
+	viewer.dropStaleImageViewCache()
 
 	viewer.currentPage = 0
 	viewer.layout.offset = 0
@@ -752,14 +751,7 @@ func (viewer *Gallery) ChangePage(page int) {
 	if page < 0 || page > viewer.maxPages-1 {
 		return
 	}
-	// empty channel before changing page, then wait for workers to finish.
-	// Each drained item was Add()ed in PlaceTiles, so it must be Done here
-	// (workers never see it).
-	for len(viewer.layout.imagesToLoad) > 0 {
-		<-viewer.layout.imagesToLoad
-		viewer.layout.currentlyLoading.Done()
-	}
-	viewer.layout.currentlyLoading.Wait()
+	viewer.layout.cancelPendingLoads()
 
 	viewer.currentPage = page
 	viewer.layout.offset = page * viewer.config.General.ImagesPerPage
@@ -767,42 +759,253 @@ func (viewer *Gallery) ChangePage(page int) {
 	viewer.window.SetContent(viewer.Content)
 }
 
+// imageViewCacheLimit bounds decoded ImageViews kept for instant next/prev
+// navigation. Each mobile bitmap is ~10+ MB of RGBA; unbounded retention
+// across opened photos exhausted Android memory.
+func (viewer *Gallery) imageViewCacheLimit() int {
+	if viewer.platform != nil && viewer.platform.IsMobile() {
+		return 2
+	}
+	return 4
+}
+
+// wireImageInfoCallbacks attaches the viewer's image-view tap/fullscreen
+// handlers to info (mirroring what LoadImageToCache always did).
+func (viewer *Gallery) wireImageInfoCallbacks(info *ImageInfo) {
+	if viewer.OnTapped != nil {
+		info.OnTapped = viewer.OnTapped
+	}
+	if viewer.OnSwipeUp != nil {
+		info.OnSwipeUp = viewer.OnSwipeUp
+	}
+	if viewer.OnDoubleTapped != nil {
+		info.OnDoubleTapped = viewer.OnDoubleTapped
+	}
+	if info.OnDoubleTapped == nil {
+		info.OnDoubleTapped = viewer.ToggleFullscreen
+	}
+}
+
+// touchCacheLocked moves path to the most-recently-used end of cacheOrder.
+func (viewer *Gallery) touchCacheLocked(path string) {
+	for i, p := range viewer.cacheOrder {
+		if p == path {
+			viewer.cacheOrder = append(viewer.cacheOrder[:i], viewer.cacheOrder[i+1:]...)
+			break
+		}
+	}
+	viewer.cacheOrder = append(viewer.cacheOrder, path)
+}
+
+// removeCacheOrderLocked drops path from the LRU order.
+func (viewer *Gallery) removeCacheOrderLocked(path string) {
+	for i, p := range viewer.cacheOrder {
+		if p == path {
+			viewer.cacheOrder = append(viewer.cacheOrder[:i], viewer.cacheOrder[i+1:]...)
+			return
+		}
+	}
+}
+
+// getOrCreateImageViewLocked returns the cached ImageView for info.Path (or
+// builds a placeholder one on the UI goroutine) and evicts the least-recently
+// used non-current views beyond the cache limit. Caller holds cacheMu.
+func (viewer *Gallery) getOrCreateImageViewLocked(info *ImageInfo) *ImageView {
+	if viewer.cache == nil {
+		viewer.cache = make(map[string]*ImageView)
+	}
+	viewer.wireImageInfoCallbacks(info)
+	if x, ok := viewer.cache[info.Path]; ok {
+		x.info = info
+		viewer.touchCacheLocked(info.Path)
+		return x
+	}
+	img := newPlaceholderImageView(info, viewer.window.Canvas().Size(), true, viewer.window, viewer.window.Canvas().Focus, viewer.platform)
+	// Update window title when image size changes (zoom, window resize).
+	// Called from ImageLayout.Layout and ImageView zoom methods, which
+	// already run on the UI thread.
+	img.changeFn = func() {
+		if viewer.CurrentImageView == img && viewer.window != nil {
+			viewer.window.SetTitle("imgview - " + img.GetImageInfo())
+		}
+	}
+	// Wire fullscreen toggle for mobile tap-to-hide-system-bars behavior.
+	img.toggleFullscreen = viewer.ToggleFullscreen
+	viewer.cache[info.Path] = img
+	viewer.touchCacheLocked(info.Path)
+
+	limit := viewer.imageViewCacheLimit()
+	for len(viewer.cache) > limit && len(viewer.cacheOrder) > 0 {
+		oldest := viewer.cacheOrder[0]
+		iv := viewer.cache[oldest]
+		// Never evict the image being opened or currently displayed.
+		if oldest == info.Path || (iv != nil && iv == viewer.CurrentImageView) {
+			viewer.touchCacheLocked(oldest)
+			if len(viewer.cacheOrder) <= 1 {
+				break
+			}
+			// If every other entry was skipped, avoid spinning forever.
+			if viewer.cacheOrder[0] == oldest {
+				break
+			}
+			continue
+		}
+		viewer.cacheOrder = viewer.cacheOrder[1:]
+		if iv != nil {
+			iv.release()
+		}
+		delete(viewer.cache, oldest)
+	}
+	return img
+}
+
+// startImageViewLoad loads info off the UI goroutine and installs the decoded
+// bitmap when it lands (dropping the result if the view was released or
+// re-targeted meanwhile).
+func (viewer *Gallery) startImageViewLoad(iv *ImageView, info *ImageInfo) {
+	token := iv.loadToken.Add(1)
+	iv.loading = true
+	viewport := iv.size
+	platform := viewer.platform
+	// Bound concurrent full-resolution decodes. A stale load (view released or
+	// replaced) is skipped as soon as it reaches the front of the queue, and
+	// while a decode is running, at most one (mobile) or two (desktop) full
+	// bitmaps exist transiently.
+	if viewer.imageLoadSem == nil {
+		n := 2
+		if platform != nil && platform.IsMobile() {
+			n = 1
+		}
+		viewer.imageLoadSem = make(chan struct{}, n)
+	}
+	sem := viewer.imageLoadSem
+	go func() {
+		if iv.loadToken.Load() != token {
+			return
+		}
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		if iv.loadToken.Load() != token {
+			return // released while waiting for a decode slot
+		}
+		data, err := prepareImageData(info, viewport, platform)
+		if iv.loadToken.Load() != token {
+			return // released/replaced while decoding: drop expensive result
+		}
+		fyne.Do(func() {
+			if iv.loadToken.Load() != token {
+				return // released, evicted, or superseded while loading
+			}
+			iv.loading = false
+			if err == nil && data != nil {
+				iv.applyLoadedImage(data)
+				if iv == viewer.CurrentImageView && iv.changeFn != nil {
+					iv.changeFn()
+				}
+			}
+			if iv == viewer.CurrentImageView {
+				viewer.warmNextImage()
+			}
+		})
+	}()
+}
+
+// warmNextImage starts loading the next gallery entry into a placeholder
+// ImageView so swiping/next is quick. It runs only after the current image
+// finished loading (or was already cached), avoiding two simultaneous
+// full-resolution decodes on mobile.
+func (viewer *Gallery) warmNextImage() {
+	if viewer.CurrentImageView == nil {
+		return
+	}
+	if viewer.platform != nil && viewer.platform.IsMobile() {
+		// Skip prefetch on phones: decoding the next full-size photo in the
+		// background alongside thumbnail generation/display doubles peak
+		// memory and CPU and caused GC stalls/OOM freezes on Android.
+		return
+	}
+	idx := viewer.currentIndex
+	if idx < 0 || idx+1 >= len(viewer.imageFiles) {
+		return
+	}
+	next := viewer.imageFiles[idx+1]
+	if next == nil || next.InputIsVideo || next.OnOpen != nil {
+		return
+	}
+	viewer.cacheMu.Lock()
+	iv := viewer.getOrCreateImageViewLocked(next)
+	start := !iv.imageLoaded() && !iv.loading
+	viewer.cacheMu.Unlock()
+	if start {
+		viewer.startImageViewLoad(iv, next)
+	}
+}
+
+// releaseImageViewCache releases every cached view's bitmap and clears the
+// cache (showGallery / gallery replacement). Must be called on the UI thread.
+func (viewer *Gallery) releaseImageViewCache() {
+	viewer.cacheMu.Lock()
+	defer viewer.cacheMu.Unlock()
+	for _, iv := range viewer.cache {
+		if iv != nil {
+			iv.release()
+		}
+	}
+	viewer.cache = make(map[string]*ImageView)
+	viewer.cacheOrder = nil
+}
+
+// dropStaleImageViewCache releases cached views that don't belong to the
+// image currently on screen (called when the gallery's entry list is replaced
+// by a new tag query/directory listing). Keeps an open image view intact.
+func (viewer *Gallery) dropStaleImageViewCache() {
+	viewer.cacheMu.Lock()
+	defer viewer.cacheMu.Unlock()
+	if !viewer.imageViewActive() || viewer.CurrentImageView == nil || viewer.CurrentImageView.info == nil {
+		for _, iv := range viewer.cache {
+			if iv != nil {
+				iv.release()
+			}
+		}
+		viewer.cache = make(map[string]*ImageView)
+		viewer.cacheOrder = nil
+		return
+	}
+	keep := ""
+	if viewer.CurrentImageView.info != nil {
+		keep = viewer.CurrentImageView.info.Path
+	}
+	for path, iv := range viewer.cache {
+		if path == keep && iv == viewer.CurrentImageView {
+			continue
+		}
+		if iv != nil {
+			iv.release()
+		}
+		delete(viewer.cache, path)
+		viewer.removeCacheOrderLocked(path)
+	}
+}
+
+// LoadImageToCache returns the cached ImageView for info, loading it
+// synchronously if needed. Gallery.ChangeImage now loads asynchronously; this
+// remains as the synchronous compatibility API (and for tests).
 func (viewer *Gallery) LoadImageToCache(info *ImageInfo) *ImageView {
 	viewer.cacheMu.Lock()
 	defer viewer.cacheMu.Unlock()
-	if x, ok := viewer.cache[info.Path]; ok == false {
-		if viewer.OnTapped != nil {
-			info.OnTapped = viewer.OnTapped
-		}
-		if viewer.OnSwipeUp != nil {
-			info.OnSwipeUp = viewer.OnSwipeUp
-		}
-		if viewer.OnDoubleTapped != nil {
-			info.OnDoubleTapped = viewer.OnDoubleTapped
-		}
-		if info.OnDoubleTapped == nil {
-			info.OnDoubleTapped = viewer.ToggleFullscreen
-		}
-		img := NewImageView(info, viewer.window.Canvas().Size(), true, viewer.window, viewer.window.Canvas().Focus, viewer.platform)
-		// Update window title when image size changes (zoom, window resize).
-		// Called from ImageLayout.Layout and ImageView zoom methods, which
-		// already run on the UI thread.
-		img.changeFn = func() {
-			viewer.window.SetTitle("imgview - " + img.GetImageInfo())
-		}
-		// Wire fullscreen toggle for mobile tap-to-hide-system-bars behavior.
-		img.toggleFullscreen = viewer.ToggleFullscreen
-		viewer.cache[info.Path] = img
-		return img
-	} else {
-		// A cached view may have had its bitmap released when returning to
-		// the gallery (showGallery frees it to cut memory). Reload it,
-		// otherwise the previously seen image comes back blank.
-		if x.fyneImage == nil || x.fyneImage.Image == nil {
-			x.loadOrPlaceholder()
-		}
-		return x
+	img := viewer.getOrCreateImageViewLocked(info)
+	if img.loading {
+		return img // an async load is already underway
 	}
+	if !img.imageLoaded() {
+		img.loadToken.Add(1)
+		img.loading = false
+		img.loaded = false
+		if err := img.LoadImage(); err != nil {
+			img.setImage(placeholderImage())
+		}
+	}
+	return img
 }
 
 func (viewer *Gallery) ToggleFullscreen() {
@@ -984,12 +1187,10 @@ func (viewer *Gallery) showGallery() {
 			viewer.videoOnClose = nil
 		}
 	}
-	// Release the current full-size image to free memory when returning to gallery
-	if viewer.CurrentImageView != nil && viewer.CurrentImageView.fyneImage != nil {
-		viewer.CurrentImageView.fullImage = nil
-		viewer.CurrentImageView.fyneImage.Image = nil
-		viewer.CurrentImageView.fyneImage.Refresh()
-	}
+	// Release every cached full-size image bitmap to free memory when returning
+	// to the gallery. Keeping decoded views (and prefetched next images) around
+	// across grid navigation accumulated tens of MB per opened photo on mobile.
+	viewer.releaseImageViewCache()
 	// The info overlay belongs to the image view; close it when leaving.
 	if viewer.infoOverlay != nil {
 		viewer.infoOverlay.Hide()
@@ -1112,7 +1313,10 @@ func (viewer *Gallery) ChangeImage(info *ImageInfo) {
 	if info.InputIsVideo {
 		return
 	}
-	img := viewer.LoadImageToCache(info)
+	viewer.cacheMu.Lock()
+	img := viewer.getOrCreateImageViewLocked(info)
+	needsLoad := !img.imageLoaded() && !img.loading
+	viewer.cacheMu.Unlock()
 	viewer.currentPath = filepath.Dir(info.Path)
 	viewer.CurrentImageView = img
 	// Remember which gallery entry is open so showGallery can switch back to
@@ -1132,16 +1336,17 @@ func (viewer *Gallery) ChangeImage(info *ImageInfo) {
 	if info.order != -1 {
 		viewer.currentIndex = info.order
 	}
-	// Prefetch the next image off-thread, resolved here on the calling (UI)
-	// goroutine after currentIndex was updated: reading imageFiles from a
-	// background goroutine races tag queries swapping viewer.imageFiles.
-	// Only a genuinely *later* entry is prefetched — NextImage clamps to the
-	// current one at the end of the list, and re-touching the open view from
-	// a background goroutine races showGallery releasing its bitmap.
-	if viewer.currentIndex >= 0 && viewer.currentIndex+1 < len(viewer.imageFiles) {
-		if next := viewer.imageFiles[viewer.currentIndex+1]; next != nil && !next.InputIsVideo {
-			go func() { viewer.LoadImageToCache(next) }()
-		}
+	// Start the current image's load off-thread, or warm the next entry once
+	// it is already loaded. Only a strictly later entry is prefetched, and
+	// imageFiles is read here on the UI goroutine (a tag query can swap it);
+	// prefetching waits until the current load finishes to avoid decoding two
+	// large photos at once on mobile.
+	if needsLoad {
+		viewer.startImageViewLoad(img, info)
+	} else if img.imageLoaded() {
+		// Already loaded (cache hit): warm the next image now. If a prefetch
+		// for this view is still in flight, its completion will warm next.
+		viewer.warmNextImage()
 	}
 	viewer.Content.Objects = []fyne.CanvasObject{viewer.CurrentImage}
 	// Float the ☰ menu button over the image so the gallery menu (image

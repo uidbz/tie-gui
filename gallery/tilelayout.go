@@ -58,7 +58,7 @@ type TileLayout struct {
 	tiles            []*Tile
 	wg               sync.WaitGroup
 	minHeight        float32
-	imagesToLoad     chan *ImageInfo
+	imagesToLoad     chan loadRequest
 	results          chan loadedTile
 	tabFn            func(t *Tile)
 	grid             *fyne.Container
@@ -85,6 +85,11 @@ type TileLayout struct {
 	placeMu   sync.Mutex
 	placeSeq  atomic.Uint64 // latest sequence assigned
 	placedSeq atomic.Uint64 // latest sequence installed
+	// loadSeq is the sequence whose thumbnail requests workers should
+	// process. It is set when a placement wins the install guard and bumped
+	// when a page is cancelled, so queued/in-flight requests from a replaced
+	// page are skipped without the UI thread waiting on network workers.
+	loadSeq atomic.Uint64
 	// Direct access to avoid back-reference through viewer
 	thumbnailer   Thumbnailer
 	refreshThumbs bool
@@ -102,6 +107,14 @@ type TileLayout struct {
 type loadedTile struct {
 	info *ImageInfo
 	tile *Tile
+	seq  uint64
+}
+
+// loadRequest carries one thumbnail job tagged with the placement sequence
+// that requested it.
+type loadRequest struct {
+	info *ImageInfo
+	seq  uint64
 }
 
 const (
@@ -137,7 +150,7 @@ type Tile struct {
 func NewTileLayout(config Config, window fyne.Window, app fyne.App, viewer *Gallery, tabFn func(t *Tile)) *TileLayout {
 	batchSize := 1024
 	tiles := make([]*Tile, 0)
-	imagesToLoad := make(chan *ImageInfo, batchSize)
+	imagesToLoad := make(chan loadRequest, batchSize)
 
 	// Cache size based on platform: smaller on mobile to save memory. Each
 	// holds ~3 pages at the default page sizes so page-back navigation is
@@ -207,6 +220,7 @@ func (layout *TileLayout) placeTiles(imageFiles []*ImageInfo, offset int, seq ui
 		return // superseded by a newer placement
 	}
 	layout.placedSeq.Store(seq)
+	layout.loadSeq.Store(seq)
 
 	// Decode the placeholder image once and share it across all placeholder
 	// tiles on this page (previously each tile decoded loading.png again
@@ -249,7 +263,7 @@ func (layout *TileLayout) placeTiles(imageFiles []*ImageInfo, offset int, seq ui
 	for i := offset; i < end; i++ {
 		imageFiles[i].loadAttempts = 0
 		layout.currentlyLoading.Add(1)
-		layout.imagesToLoad <- imageFiles[i]
+		layout.imagesToLoad <- loadRequest{info: imageFiles[i], seq: seq}
 	}
 
 	// Add "Next Page" button at the end if there are more pages
@@ -581,7 +595,14 @@ const maxTileLoadAttempts = 3
 // enqueued attempt is Done here exactly once (or by the page-drain loops in
 // ChangePage/ChangeGallery if discarded).
 func (layout *TileLayout) imageLoader() {
-	for tc := range layout.imagesToLoad {
+	for req := range layout.imagesToLoad {
+		// A newer page/gallery replaced this request while it sat in the
+		// queue: drop it without doing any I/O.
+		if req.seq != layout.loadSeq.Load() {
+			layout.currentlyLoading.Done()
+			continue
+		}
+		tc := req.info
 		var tile *Tile
 		if t, ok := layout.tileFromCache(tc.Path); ok {
 			tile = t
@@ -595,18 +616,38 @@ func (layout *TileLayout) imageLoader() {
 				// re-queue with a bounded budget so a transient failure
 				// does not leave a permanent placeholder. Once the budget
 				// is spent the placeholder stays (previous behavior).
-				if tc.loadAttempts < maxTileLoadAttempts {
+				// Do not re-queue work for a page that has since been
+				// replaced — workers must not keep a dead generation busy.
+				if tc.loadAttempts < maxTileLoadAttempts && req.seq == layout.loadSeq.Load() {
 					tc.loadAttempts++
 					layout.currentlyLoading.Add(1)
-					layout.imagesToLoad <- tc
+					layout.imagesToLoad <- req
 				}
 				layout.currentlyLoading.Done()
 				continue
 			}
 			layout.tileToCache(tc.Path, tile)
 		}
-		layout.results <- loadedTile{info: tc, tile: tile}
+		layout.results <- loadedTile{info: tc, tile: tile, seq: req.seq}
 		layout.currentlyLoading.Done()
+	}
+}
+
+// cancelPendingLoads invalidates the current thumbnail generation and drains
+// queued requests on the UI thread without waiting for in-flight workers.
+// Those workers finish their current fetch off-thread and their stale results
+// are discarded by tileUpdater (wrong seq / wrong ImageInfo slot). The old
+// implementation called currentlyLoading.Wait() here, blocking the UI on
+// network I/O whenever the user changed tag filters or pages.
+func (layout *TileLayout) cancelPendingLoads() {
+	layout.loadSeq.Store(layout.placeSeq.Add(1))
+	for {
+		select {
+		case <-layout.imagesToLoad:
+			layout.currentlyLoading.Done()
+		default:
+			return
+		}
 	}
 }
 
@@ -641,6 +682,9 @@ func (layout *TileLayout) tileUpdater() {
 		fyne.Do(func() {
 			changed := false
 			for _, r := range batch {
+				if r.seq != layout.loadSeq.Load() {
+					continue // stale page generation
+				}
 				idx := r.info.order - layout.offset
 				// r.info may belong to a page that has since been replaced;
 				// only write back when its slot still exists AND still
